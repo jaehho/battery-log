@@ -127,10 +127,17 @@ pub struct Store {
 }
 
 impl Store {
+    /// The app's own log at `db_path()`, and the only open that adopts the
+    /// Python sampler's log (`adopt_legacy`).
     pub fn open() -> rusqlite::Result<Store> {
-        Store::open_at(&db_path())
+        let store = Store::open_at(&db_path())?;
+        store.adopt_legacy()?;
+        Ok(store)
     }
 
+    /// A log at `path` and nothing else. It never adopts the legacy log, so
+    /// a store opened here, as every test's is, reads none of the user's
+    /// real history.
     pub fn open_at(path: &Path) -> rusqlite::Result<Store> {
         if let Some(dir) = path.parent() {
             let _ = fs::create_dir_all(dir);
@@ -144,9 +151,7 @@ impl Store {
         for ddl in ADDED_COLUMNS {
             let _ = conn.execute(ddl, []);
         }
-        let store = Store { conn };
-        store.adopt_legacy()?;
-        Ok(store)
+        Ok(Store { conn })
     }
 
     /// One-time import of the Python log. Columns the old schema never had
