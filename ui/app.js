@@ -740,7 +740,7 @@ async function render() {
 }
 
 async function reload() {
-  state.data = await call("dashboard", { days: state.days, curveDays: 14, curve_days: 14 });
+  state.data = await call("dashboard", { days: state.days, curveDays: 14 });
   await render();
 }
 

@@ -134,12 +134,10 @@ crates/battery-log-core/   sampling, storage, and the analysis
   src/bin/battery-logd.rs  the sampler binary (no GUI linked)
 src-tauri/                 the window: IPC commands and the text/JSON CLI
 ui/                        the dashboard — static HTML, CSS and one JS file
-scripts/                   the live wrapper `make install` lays down, and its test
+scripts/                   the live wrapper `make install` lays down, and the checks `make test` runs
 packaging/                 AUR recipe, user service, launcher entry
 ```
 
-`make test` covers the interval walk, which is where every number comes from
-and whose failure mode is a plausible-looking wrong chart — plus the install
-wrapper, whose failure mode is silently running nothing.
+`make test` covers the interval walk, which is where every number comes from and whose failure mode is a plausible-looking wrong chart — plus the install wrapper, whose failure mode is silently running nothing, and the window's calls, whose failure mode is a key Tauri never reads (`scripts/test-invoke-keys`).
 
 `make lint` runs clippy with warnings as errors, then `cargo fmt --check`. `make help` lists every target.

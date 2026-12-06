@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""Each call("<command>", {...}) in ui/ sends the keys its #[tauri::command] reads.
+
+Tauri reads each argument by its key: the parameter's name in camelCase,
+unless the attribute says rename_all = "snake_case" (tauri-macros,
+command/wrapper.rs). It ignores a key that names no parameter and rejects the
+call only when a required key is missing, so a snake_case key passes every
+build and fails only in the running window.
+"""
+
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+COMMAND = re.compile(
+    r"#\[tauri::command(?:\((?P<options>[^)]*)\))?\]\s*"
+    r"(?:#\[[^\]]*\]\s*|///[^\n]*\n\s*)*"
+    r"(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(?P<name>\w+)\s*(?:<[^>]*>)?\s*\(",
+)
+CALL = re.compile(r"\b(?:call|invoke)\(\s*\"(?P<name>\w+)\"\s*")
+IDENTIFIER = re.compile(r"[A-Za-z_$][\w$]*")
+
+
+class Syntax:
+    """Which characters open and close brackets and strings in a language."""
+
+    def __init__(self, openers, closers, quotes):
+        self.openers, self.closers, self.quotes = openers, closers, quotes
+
+
+# Rust's ' is a lifetime as often as a char, and its generics nest in <>; in
+# JavaScript < and > are comparisons.
+RUST = Syntax("([{<", ")]}>", '"')
+JS = Syntax("([{", ")]}", "\"'`")
+
+
+def scan(text, start, syntax):
+    """Yield (index, char, depth) for each character outside strings."""
+    depth, quote, skip = 0, None, False
+    for i in range(start, len(text)):
+        ch = text[i]
+        if skip:
+            skip = False
+        elif quote:
+            skip = ch == "\\"
+            if ch == quote:
+                quote = None
+        elif ch in syntax.quotes:
+            quote = ch
+        else:
+            depth += (ch in syntax.openers) - (ch in syntax.closers)
+            yield i, ch, depth
+
+
+def matching_close(text, start, syntax):
+    """The index of the bracket that closes the one at `start`."""
+    for i, _, depth in scan(text, start, syntax):
+        if depth == 0:
+            return i
+    raise ValueError(f"no closing bracket for the one at offset {start}")
+
+
+def split_top_level(text, syntax):
+    """Split at the commas that sit outside every bracket and string."""
+    parts, last = [], 0
+    for i, ch, depth in scan(text, 0, syntax):
+        if ch == "," and depth == 0:
+            parts.append(text[last:i])
+            last = i + 1
+    parts.append(text[last:])
+    return [p.strip() for p in parts if p.strip()]
+
+
+def lower_camel(name):
+    first, *rest = [w for w in name.split("_") if w]
+    return first.lower() + "".join(w[:1].upper() + w[1:].lower() for w in rest)
+
+
+def command_keys(source):
+    """Each command's {key: required} for the arguments the window must send."""
+    commands = {}
+    for match in COMMAND.finditer(source):
+        options = match["options"] or ""
+        snake = re.search(r'rename_all\s*=\s*"snake_case"', options) is not None
+        open_at = match.end() - 1
+        params = source[open_at + 1 : matching_close(source, open_at, RUST)]
+        keys = {}
+        for param in split_top_level(params, RUST):
+            name, _, kind = param.partition(":")
+            name, kind = name.removeprefix("mut ").strip(), kind.strip()
+            if kind.startswith("tauri::"):
+                continue  # State, AppHandle, Window: Tauri supplies these
+            keys[name if snake else lower_camel(name)] = not kind.startswith("Option<")
+        commands[match["name"]] = keys
+    return commands
+
+
+def call_keys(source, after):
+    """The keys of the object literal at `after`, or None when there is none."""
+    rest = source[after:]
+    if rest.startswith(")"):
+        return set()
+    if not rest.startswith(","):
+        return None
+    literal_at = after + 1 + (len(rest[1:]) - len(rest[1:].lstrip()))
+    if source[literal_at] != "{":
+        return None
+    body = source[literal_at + 1 : matching_close(source, literal_at, JS)]
+    keys = set()
+    for entry in split_top_level(body, JS):
+        quoted = re.match(r"([\"'])(.*?)\1\s*:", entry)
+        bare = IDENTIFIER.match(entry)
+        if quoted:
+            keys.add(quoted[2])
+        elif bare:
+            keys.add(bare.group())
+        else:
+            return None  # a spread or a computed key
+    return keys
+
+
+def problems():
+    commands = {}
+    for path in sorted((ROOT / "src-tauri/src").rglob("*.rs")):
+        commands.update(command_keys(path.read_text()))
+    for path in sorted((ROOT / "ui").glob("*.js")):
+        source = path.read_text()
+        for match in CALL.finditer(source):
+            where = f"{path.relative_to(ROOT)}:{source.count(chr(10), 0, match.start()) + 1}"
+            name = match["name"]
+            if name not in commands:
+                yield f"{where}: no #[tauri::command] is named {name}"
+                continue
+            sent = call_keys(source, match.end())
+            if sent is None:
+                yield f"{where}: {name}'s arguments are not an object literal, so their keys cannot be checked"
+                continue
+            wanted = commands[name]
+            for key in sorted(sent - wanted.keys()):
+                yield f"{where}: {name} reads no key {key} (its keys: {', '.join(wanted) or 'none'})"
+            for key in sorted(
+                k for k, required in wanted.items() if required and k not in sent
+            ):
+                yield f"{where}: {name} needs the key {key}"
+
+
+def main():
+    found = list(problems())
+    for line in found:
+        print(line)
+    if found:
+        sys.exit(1)
+    print("invoke keys: every call in ui/ sends its command's keys")
+
+
+if __name__ == "__main__":
+    main()
