@@ -45,6 +45,11 @@ fn the_wall_clock_is_followed_across_clock_changes() {
         brushed(&store, "2026-10-25", (1, 0), (2, 0)),
         (utc(10, 25, 0, 0), utc(10, 25, 2, 0))
     );
+    // A brush that ends where the repeated hour begins takes none of it.
+    assert_eq!(
+        brushed(&store, "2026-10-25", (0, 0), (1, 0)),
+        (utc(10, 24, 23, 0), utc(10, 25, 0, 0))
+    );
     // The end of the day, on a 23-hour day and a 25-hour one.
     assert_eq!(
         day_bounds("2026-03-29"),
@@ -55,13 +60,25 @@ fn the_wall_clock_is_followed_across_clock_changes() {
         (utc(10, 24, 23, 0), utc(10, 26, 0, 0))
     );
 
-    // Havana changes its clocks at midnight, so 8 March has no 00:00 and
-    // 1 November has two. A new thread, because chrono caches the zone per
-    // thread.
+    // The Azores repeat 00:00-01:00 on 25 October, so that day starts at the
+    // first of its two midnights and the 24th ends there. A new thread for
+    // each zone from here, because chrono caches it per thread.
+    std::env::set_var("TZ", "Atlantic/Azores");
+    std::thread::spawn(|| {
+        let store = Store::open_at(std::path::Path::new(":memory:")).unwrap();
+        assert_eq!(day_bounds("2026-10-25").0, utc(10, 25, 0, 0));
+        assert_eq!(
+            brushed(&store, "2026-10-24", (23, 0), (24, 0)),
+            (utc(10, 24, 23, 0), utc(10, 25, 0, 0))
+        );
+    })
+    .join()
+    .unwrap();
+
+    // Havana changes its clocks at midnight, so 8 March has no 00:00.
     std::env::set_var("TZ", "America/Havana");
     std::thread::spawn(|| {
         assert_eq!(day_bounds("2026-03-08").0, utc(3, 8, 5, 0));
-        assert_eq!(day_bounds("2026-11-01").0, utc(11, 1, 4, 0));
 
         // Two hours of suspend, one each side of the missing midnight.
         let before = Sample {

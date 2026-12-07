@@ -174,6 +174,16 @@ fn wall_clock(date: NaiveDate, minutes: f64, pick: fn(i64, i64) -> i64) -> Optio
     })
 }
 
+/// Where a brush that ends at `minutes` stops. It takes the second pass of a
+/// repeated hour only if it covers some of that hour: ending where the hour
+/// begins, it stops at the first instant that reads so.
+fn brush_end(date: NaiveDate, minutes: f64) -> Option<i64> {
+    let end = date.and_hms_opt(0, 0, 0)? + TimeDelta::seconds((minutes * 60.0) as i64);
+    let just_before = instants_reading(end - TimeDelta::seconds(1));
+    let repeated = just_before.iter().flatten().count() == 2;
+    wall_clock(date, minutes, if repeated { i64::max } else { i64::min })
+}
+
 /// The instants at which the local clock reads `wall`: none, one or two.
 /// `Local.from_local_datetime` is not used because in chrono 0.4.45 its
 /// `earliest` is the later instant of a repeated hour, and it calls the hour's
@@ -876,7 +886,7 @@ pub fn window_summary(
     // the chart draws both passes of a repeated hour in the same place.
     let day = parse_day(date);
     let start = day.and_then(|d| wall_clock(d, a, i64::min)).unwrap_or(0);
-    let end = day.and_then(|d| wall_clock(d, b, i64::max)).unwrap_or(0);
+    let end = day.and_then(|d| brush_end(d, b)).unwrap_or(0);
     let mut rows = store.rows(start, end)?;
     // A stretch can easily contain no rows at all -- an hour inside a suspend,
     // say -- so bracket it with the nearest rows on both sides. The pairs those
