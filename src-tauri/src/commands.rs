@@ -36,9 +36,9 @@ pub fn live(state: tauri::State<'_, Live>) -> Result<Option<BatteryNow>, String>
 #[tauri::command]
 pub fn day_procs(date: String, limit: i64) -> Result<Vec<ProcDelta>, String> {
     let store = open()?;
-    let start = analysis::day_start(&date);
+    let (start, end) = analysis::day_bounds(&date);
     store
-        .top_procs_on_battery(start, start + 86_400, limit.clamp(1, 50))
+        .top_procs_on_battery(start, end, limit.clamp(1, 50))
         .map_err(|e| e.to_string())
 }
 
