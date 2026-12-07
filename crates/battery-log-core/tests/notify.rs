@@ -1,10 +1,18 @@
-use battery_log_core::notify::{decide, Level, Op, Reading};
+use battery_log_core::notify::{decide, CriticalAction, Level, Op, Reading};
 
 fn at(level: Level, percent: f64, tte: i64) -> Reading {
     Reading {
         level,
         percent,
         time_to_empty: tte,
+        action: CriticalAction::Unknown,
+    }
+}
+
+fn acting(action: CriticalAction) -> Reading {
+    Reading {
+        action,
+        ..at(Level::Action, 9.6, 0)
     }
 }
 
@@ -31,10 +39,54 @@ fn escalates_in_place() {
         panic!()
     };
     assert_eq!((crit.urgency, crit.body.as_str()), (2, "9%. Plug in soon."));
-    let Op::Show(act) = decide(Level::Critical, &at(Level::Action, 5.0, 0)) else {
+    let Op::Show(act) = decide(Level::Critical, &acting(CriticalAction::Suspend)) else {
         panic!()
     };
-    assert_eq!(act.summary, "Hibernating");
+    assert_eq!(
+        (act.urgency, act.summary.as_str(), act.body.as_str()),
+        (2, "Suspending", "10%. Plug in now to stay awake.")
+    );
+}
+
+#[test]
+fn names_the_action_upower_reports() {
+    let summary = |a| match decide(Level::Critical, &acting(a)) {
+        Op::Show(n) => (n.summary, n.body),
+        op => panic!("{op:?}"),
+    };
+    assert_eq!(summary(CriticalAction::HybridSleep).0, "Suspending");
+    assert_eq!(summary(CriticalAction::Hibernate).0, "Hibernating");
+    assert_eq!(summary(CriticalAction::PowerOff).0, "Shutting down");
+    // With no action to name, the note must not promise one.
+    assert_eq!(
+        summary(CriticalAction::Unknown),
+        ("Battery nearly empty".into(), "10%. Plug in now.".into())
+    );
+}
+
+#[test]
+fn upower_actions_map() {
+    assert_eq!(
+        CriticalAction::from_upower("Suspend"),
+        CriticalAction::Suspend
+    );
+    assert_eq!(
+        CriticalAction::from_upower("HybridSleep"),
+        CriticalAction::HybridSleep
+    );
+    assert_eq!(
+        CriticalAction::from_upower("Hibernate"),
+        CriticalAction::Hibernate
+    );
+    assert_eq!(
+        CriticalAction::from_upower("PowerOff"),
+        CriticalAction::PowerOff
+    );
+    assert_eq!(CriticalAction::from_upower("Sleep"), CriticalAction::Sleep);
+    assert_eq!(
+        CriticalAction::from_upower("Ignore"),
+        CriticalAction::Unknown
+    );
 }
 
 #[test]

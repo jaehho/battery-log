@@ -2,7 +2,7 @@
 //!
 //! This decides nothing about the battery. UPower already turns the percentage
 //! into a `WarningLevel` using the thresholds in `UPower.conf`, and those same
-//! thresholds drive its critical action (hibernate). Showing that level,
+//! thresholds drive its critical action. Showing that level,
 //! instead of keeping a second set of numbers here, means the warning and the
 //! action can never disagree, and it inherits UPower's handling of multiple
 //! packs and of USB-C supplies that misreport `online`.
@@ -37,12 +37,42 @@ impl Level {
     }
 }
 
+/// What UPower does at the Action level, as its `GetCriticalAction` names it
+/// after its own fallbacks (a risky `Suspend` without
+/// `AllowRiskyCriticalPowerAction` comes back as `HybridSleep`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CriticalAction {
+    Suspend,
+    HybridSleep,
+    Hibernate,
+    PowerOff,
+    /// logind's `Sleep()`, which picks the sleep mode from `sleep.conf`.
+    Sleep,
+    /// `Ignore`, a name this code does not know, or no answer from UPower.
+    Unknown,
+}
+
+impl CriticalAction {
+    pub fn from_upower(name: &str) -> CriticalAction {
+        match name {
+            "Suspend" => CriticalAction::Suspend,
+            "HybridSleep" => CriticalAction::HybridSleep,
+            "Hibernate" => CriticalAction::Hibernate,
+            "PowerOff" => CriticalAction::PowerOff,
+            "Sleep" => CriticalAction::Sleep,
+            _ => CriticalAction::Unknown,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Reading {
     pub level: Level,
     pub percent: f64,
     /// Seconds; 0 when UPower has no estimate yet.
     pub time_to_empty: i64,
+    /// Read only at the Action level; `Unknown` below it.
+    pub action: CriticalAction,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,12 +118,24 @@ pub fn decide(shown: Level, now: &Reading) -> Op {
             summary: "Battery critical".into(),
             body: format!("{pct}%{left}. Plug in soon."),
         },
-        Level::Action => Note {
-            urgency: 2,
-            icon: "battery-empty",
-            summary: "Hibernating".into(),
-            body: format!("{pct}%. Plug in now to stay awake."),
-        },
+        Level::Action => {
+            let summary = match now.action {
+                CriticalAction::Suspend | CriticalAction::HybridSleep => Some("Suspending"),
+                CriticalAction::Hibernate => Some("Hibernating"),
+                CriticalAction::PowerOff => Some("Shutting down"),
+                CriticalAction::Sleep => Some("Going to sleep"),
+                CriticalAction::Unknown => None,
+            };
+            Note {
+                urgency: 2,
+                icon: "battery-empty",
+                summary: summary.unwrap_or("Battery nearly empty").into(),
+                body: match summary {
+                    Some(_) => format!("{pct}%. Plug in now to stay awake."),
+                    None => format!("{pct}%. Plug in now."),
+                },
+            }
+        }
         Level::Clear => unreachable!(),
     };
     Op::Show(note)
@@ -132,11 +174,32 @@ where
     T::try_from(v).ok()
 }
 
+fn critical_action(conn: &zbus::blocking::Connection) -> CriticalAction {
+    conn.call_method(
+        Some(UPOWER),
+        "/org/freedesktop/UPower",
+        Some(UPOWER),
+        "GetCriticalAction",
+        &(),
+    )
+    .ok()
+    .and_then(|m| m.body().deserialize::<String>().ok())
+    .map_or(CriticalAction::Unknown, |name| {
+        CriticalAction::from_upower(&name)
+    })
+}
+
 fn read(conn: &zbus::blocking::Connection) -> Option<Reading> {
+    let level = Level::from_upower(get::<u32>(conn, "WarningLevel")?);
     Some(Reading {
-        level: Level::from_upower(get::<u32>(conn, "WarningLevel")?),
+        level,
         percent: get::<f64>(conn, "Percentage").unwrap_or(0.0),
         time_to_empty: get::<i64>(conn, "TimeToEmpty").unwrap_or(0),
+        action: if level == Level::Action {
+            critical_action(conn)
+        } else {
+            CriticalAction::Unknown
+        },
     })
 }
 
@@ -271,13 +334,17 @@ mod live {
     fn probe() {
         let sys = zbus::blocking::Connection::system().unwrap();
         let now = read(&sys).expect("UPower display device");
-        eprintln!("UPower now: {now:?}");
+        eprintln!(
+            "UPower now: {now:?}, critical action {:?}",
+            critical_action(&sys)
+        );
 
         let mut n = Notifier::default();
         let low = Reading {
             level: Level::Low,
             percent: 19.0,
             time_to_empty: 4000,
+            action: CriticalAction::Unknown,
         };
         assert!(n.apply(&decide(Level::Clear, &low)));
         let first = n.id;
@@ -286,6 +353,7 @@ mod live {
             level: Level::Critical,
             percent: 9.0,
             time_to_empty: 0,
+            action: CriticalAction::Unknown,
         };
         assert!(n.apply(&decide(Level::Low, &crit)));
         assert_eq!(n.id, first, "escalation must reuse the slot");

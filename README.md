@@ -67,11 +67,12 @@ Per sample, in `~/.local/state/battery-log/history.db`:
 ## Battery warnings
 
 The daemon also shows UPower's `WarningLevel` as one notification: *low*,
-then *critical* in the same slot, then *hibernating*, closed when the charger
-goes in. It has no thresholds of its own. They come from `UPower.conf`
-(`PercentageLow`, `PercentageCritical`, `PercentageAction`), the same numbers
-that drive UPower's critical action, so the warning and the hibernate cannot
-disagree. It follows `PropertiesChanged` instead of polling, speaks only when
+then *critical* in the same slot, then the critical action UPower reports
+through `GetCriticalAction` (*suspending*, *hibernating*, *shutting down*),
+closed when the charger goes in. It has no thresholds of its own. They come
+from `UPower.conf` (`PercentageLow`, `PercentageCritical`, `PercentageAction`),
+the same numbers that drive UPower's critical action, so the warning and the
+action cannot disagree. It follows `PropertiesChanged` instead of polling, speaks only when
 the level changes, and never suspends anything itself. `--no-notify` turns it
 off.
 
