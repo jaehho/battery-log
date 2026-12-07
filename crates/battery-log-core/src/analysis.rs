@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{Local, NaiveDate, TimeZone, Timelike};
+use chrono::{Local, NaiveDate, NaiveDateTime, Offset, TimeDelta, TimeZone, Timelike};
 use serde::Serialize;
 
 use crate::model::{ProcDelta, Sample};
@@ -21,6 +21,7 @@ const MEASURED_SLEEP_S: i64 = 60;
 /// inferred from the hole, and a hole this small is as likely to be a missed
 /// sample as a suspend. Guessing on those is what produced 20 W "standby".
 const INFERRED_GAP_S: i64 = 600;
+const MINUTES_PER_DAY: f64 = 1440.0;
 
 #[derive(Debug, Default, Clone, Serialize)]
 pub struct DayAgg {
@@ -159,13 +160,51 @@ fn minutes_of(ts: i64) -> f64 {
         .unwrap_or(0.0)
 }
 
+/// The instant the local clock reads `minutes` past the midnight that starts
+/// `date`, which on a day the clocks change is not that many minutes after it.
+/// `pick` chooses between the two instants of a repeated time. A skipped time
+/// resolves to the first one that exists.
+fn wall_clock(date: NaiveDate, minutes: f64, pick: fn(i64, i64) -> i64) -> Option<i64> {
+    let wanted = date.and_hms_opt(0, 0, 0)? + TimeDelta::seconds((minutes * 60.0) as i64);
+    (0..=MINUTES_PER_DAY as i64).find_map(|late| {
+        instants_reading(wanted + TimeDelta::minutes(late))
+            .into_iter()
+            .flatten()
+            .reduce(pick)
+    })
+}
+
+/// The instants at which the local clock reads `wall`: none, one or two.
+/// `Local.from_local_datetime` is not used because in chrono 0.4.45 its
+/// `earliest` is the later instant of a repeated hour, and it calls the hour's
+/// end repeated too. Going from an instant to the clock has no such cases.
+fn instants_reading(wall: NaiveDateTime) -> [Option<i64>; 2] {
+    let as_utc = wall.and_utc().timestamp();
+    // The offsets in force a day either side cover both sides of a change.
+    [-86_400, 86_400].map(|side| {
+        let near = Local.timestamp_opt(as_utc + side, 0).single()?;
+        let ts = as_utc - i64::from(near.offset().fix().local_minus_utc());
+        let read = Local.timestamp_opt(ts, 0).single()?.naive_local();
+        (read == wall).then_some(ts)
+    })
+}
+
+fn parse_day(date: &str) -> Option<NaiveDate> {
+    NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()
+}
+
 pub fn day_start(date: &str) -> i64 {
-    NaiveDate::parse_from_str(date, "%Y-%m-%d")
-        .ok()
-        .and_then(|d| d.and_hms_opt(0, 0, 0))
-        .and_then(|dt| Local.from_local_datetime(&dt).single())
-        .map(|dt| dt.timestamp())
-        .unwrap_or(0)
+    day_bounds(date).0
+}
+
+/// The first instant of a local day and of the day after it.
+pub fn day_bounds(date: &str) -> (i64, i64) {
+    let at = |minutes| {
+        parse_day(date)
+            .and_then(|d| wall_clock(d, minutes, i64::min))
+            .unwrap_or(0)
+    };
+    (at(0.0), at(MINUTES_PER_DAY))
 }
 
 /// Energy drawn from the pack between two samples, in Wh. Positive is drain.
@@ -229,10 +268,7 @@ fn per_day(t0: i64, t1: i64) -> Vec<(String, f64)> {
         let next = Local
             .timestamp_opt(t, 0)
             .single()
-            .and_then(|d| d.date_naive().succ_opt())
-            .and_then(|d| d.and_hms_opt(0, 0, 0))
-            .and_then(|dt| Local.from_local_datetime(&dt).earliest())
-            .map(|dt| dt.timestamp())
+            .and_then(|d| wall_clock(d.date_naive(), MINUTES_PER_DAY, i64::min))
             .filter(|&n| n > t)
             .unwrap_or(t1);
         let end = t1.min(next);
@@ -835,9 +871,12 @@ pub fn window_summary(
     from_min: f64,
     to_min: f64,
 ) -> rusqlite::Result<Stretch> {
-    let day = day_start(date);
     let (a, b) = (from_min.min(to_min), from_min.max(to_min));
-    let (start, end) = (day + (a * 60.0) as i64, day + (b * 60.0) as i64);
+    // The minutes are the chart's, read off the wall clock by `curves`, and
+    // the chart draws both passes of a repeated hour in the same place.
+    let day = parse_day(date);
+    let start = day.and_then(|d| wall_clock(d, a, i64::min)).unwrap_or(0);
+    let end = day.and_then(|d| wall_clock(d, b, i64::max)).unwrap_or(0);
     let mut rows = store.rows(start, end)?;
     // A stretch can easily contain no rows at all -- an hour inside a suspend,
     // say -- so bracket it with the nearest rows on both sides. The pairs those

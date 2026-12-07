@@ -433,12 +433,23 @@ function bandsFor(d, day) {
   if (start != null) out.push({ x0: start, x1: c.t[c.t.length - 1], color: css("--charge") });
   // A suspend that ran from 22:00 to 14:00 belongs to the tail of one day and
   // the head of the next; clip it to whichever day is on screen.
-  const dayStart = new Date(`${day}T00:00`).getTime() / 1000;
+  const midnight = new Date(`${day}T00:00`);
+  const dayStart = midnight.getTime() / 1000;
+  midnight.setDate(midnight.getDate() + 1);
+  const dayEnd = midnight.setHours(0, 0, 0, 0) / 1000;
+  // The x axis is the wall clock, as in the curves: on a day the clocks change,
+  // seconds since midnight would put a band an hour from its samples.
+  const minuteOf = (ts) => {
+    const t = new Date(ts * 1000);
+    return t.getHours() * 60 + t.getMinutes() + t.getSeconds() / 60;
+  };
   for (const s of d.sleeps) {
     const from = Math.max(s.start, dayStart);
-    const to = Math.min(s.end, dayStart + 86400);
+    const to = Math.min(s.end, dayEnd);
     if (to <= from) continue;
-    out.push({ x0: (from - dayStart) / 60, x1: (to - dayStart) / 60,
+    const x0 = minuteOf(from);
+    // A sleep inside a repeated hour can end at an earlier reading than it began.
+    out.push({ x0, x1: to === dayEnd ? 1440 : Math.max(x0, minuteOf(to)),
                color: css(s.powered_off ? "--surface2" : "--sleep"), opacity: .24 });
   }
   return out;
