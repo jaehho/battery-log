@@ -32,6 +32,14 @@ fn sample(ts: i64, status: &str, energy_wh: f64) -> Sample {
     }
 }
 
+/// The day and minute of the day where a brush starting at `ts` begins. Both
+/// come from the one instant: local midnight can fall right after it.
+fn brush_at(ts: i64) -> (String, f64) {
+    let dt = Local.timestamp_opt(ts, 0).single().unwrap();
+    let minute = dt.hour() as f64 * 60.0 + dt.minute() as f64 + dt.second() as f64 / 60.0;
+    (local_day(ts), minute)
+}
+
 /// A discharge at a known rate must come back as that rate.
 #[test]
 fn measures_the_obvious_discharge() {
@@ -459,9 +467,8 @@ fn a_brush_with_no_rows_inside_still_reads_the_suspend() {
 
     // One brushed hour strictly inside the suspend.
     let mid_ts = 5_000_000 + 1200;
-    let dt = Local.timestamp_opt(mid_ts, 0).single().unwrap();
-    let from = dt.hour() as f64 * 60.0 + dt.minute() as f64 + dt.second() as f64 / 60.0;
-    let s = window_summary(&store, &local_day(mid_ts), from, from + 60.0).unwrap();
+    let (day, from) = brush_at(mid_ts);
+    let s = window_summary(&store, &day, from, from + 60.0).unwrap();
     assert!((s.asleep_h - 1.0).abs() < 0.02, "asleep {}", s.asleep_h);
     assert!(s.battery_h < 0.001, "battery_h {}", s.battery_h);
     assert!(s.drained_wh < 0.001);
@@ -469,9 +476,8 @@ fn a_brush_with_no_rows_inside_still_reads_the_suspend() {
     // And a brush that starts inside the suspend and ends after it: the sleep
     // part is standby, the part after is draw, neither bleeds into the other.
     let resume_ts = 5_000_000 + 600 + 2 * 3600;
-    let dt = Local.timestamp_opt(resume_ts - 1800, 0).single().unwrap();
-    let from = dt.hour() as f64 * 60.0 + dt.minute() as f64 + dt.second() as f64 / 60.0;
-    let s = window_summary(&store, &local_day(resume_ts), from, from + 60.0).unwrap();
+    let (day, from) = brush_at(resume_ts - 1800);
+    let s = window_summary(&store, &day, from, from + 60.0).unwrap();
     assert!((s.asleep_h - 0.5).abs() < 0.02, "asleep {}", s.asleep_h);
     assert!(
         (s.battery_h - (10.0 / 60.0)).abs() < 0.02,
