@@ -1,22 +1,26 @@
 #!/bin/sh
 # The analysis tests under every time zone in zone1970.tab. The walk reads days
 # off the local clock, so a fixture can pass in this laptop's zone and fail in
-# one where it happens to sit near midnight (#10, #11).
+# one where it happens to sit near midnight (#10, #11). chrono reads zones from
+# /usr/share/zoneinfo whatever TZDIR says, so the list comes from there too.
 set -eu
 
-cd "$(dirname -- "$0")/.."
-zones=$(grep -v '^#' "${TZDIR:-/usr/share/zoneinfo}/zone1970.tab" | cut -f3)
+CDPATH= cd -- "$(dirname -- "$0")/.."
+table=/usr/share/zoneinfo/zone1970.tab
+[ -r "$table" ] || { echo "test-zones: no $table" >&2; exit 1; }
+zones=$(grep -v '^#' "$table" | cut -f3)
 total=$(echo "$zones" | wc -l)
-bin=$(cargo test -q -p battery-log-core --test analysis --no-run \
+bin=$(cargo test -p battery-log-core --test analysis --no-run \
 	--message-format=json-render-diagnostics |
 	grep '"name":"analysis"' | grep -o '"executable":"[^"]*"' | cut -d'"' -f4)
 [ -n "$bin" ] || { echo "test-zones: no analysis test binary" >&2; exit 1; }
 
 echo "analysis tests under $total time zones"
+# xargs exits non-zero, and so stops the script, if a run could not start.
 failed=$(echo "$zones" |
-	xargs -P "$(nproc)" -I{} sh -c 'TZ=$1 "$2" -q >/dev/null 2>&1 || echo "$1"' _ {} "$bin" |
-	sort)
+	xargs -P "$(nproc)" -I{} sh -c 'TZ=$1 "$2" -q >/dev/null 2>&1 || echo "$1"' _ {} "$bin")
 if [ -n "$failed" ]; then
+	failed=$(echo "$failed" | sort)
 	first=$(echo "$failed" | head -1)
 	TZ=$first "$bin" -q || true
 	echo "analysis tests fail in $(echo "$failed" | wc -l) of $total time zones (above: $first):" $failed >&2

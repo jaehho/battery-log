@@ -40,11 +40,14 @@ fn brush_at(ts: i64) -> (String, f64) {
     (local_day(ts), minute)
 }
 
+/// A day on which no time zone changes its clocks.
+const ORDINARY_DAY: &str = "2026-03-11";
+
 /// Noon on an ordinary local day, where a fixture that must stay on one day
 /// starts. A fixed timestamp falls near local midnight in some time zone, and
 /// the walk then splits the fixture over two days.
 fn local_noon() -> i64 {
-    day_start("2026-03-11") + 12 * 3600
+    day_start(ORDINARY_DAY) + 12 * 3600
 }
 
 /// A discharge at a known rate must come back as that rate.
@@ -297,7 +300,7 @@ fn an_impossible_residency_is_dropped_not_clamped() {
 #[test]
 fn a_sleep_across_midnight_is_split_between_the_days() {
     // 22:00 local to 14:00 the next day: 2 h on the first day, 14 h on the second.
-    let start = day_start("2026-03-11") + 22 * 3600;
+    let start = day_start(ORDINARY_DAY) + 22 * 3600;
     let before = {
         let mut s = sample(start, "Discharging", 60.0);
         s.kind = "presleep".into();
@@ -321,7 +324,7 @@ fn a_sleep_across_midnight_is_split_between_the_days() {
     }
     let total: f64 = days.iter().map(|d| d.asleep_h).sum();
     assert!((total - 16.0).abs() < 0.01, "total {total}");
-    let first = days.iter().find(|d| d.date == "2026-03-11").unwrap();
+    let first = days.iter().find(|d| d.date == ORDINARY_DAY).unwrap();
     assert!(
         (first.asleep_h - 2.0).abs() < 0.01,
         "first day {}",
@@ -354,7 +357,7 @@ fn a_gap_that_gained_charge_is_not_zero_watt_standby() {
 #[test]
 fn a_stretch_reads_as_the_fraction_of_the_day_it_covers() {
     let mut rows = Vec::new();
-    // 12 W for an hour, one sample a minute -- the first test's fixture.
+    // 12 W for an hour, one sample a minute.
     for i in 0..=60 {
         rows.push(sample(
             1_000_000 + i * 60,
