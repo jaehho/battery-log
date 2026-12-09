@@ -258,7 +258,7 @@ fn deep_idle_us() -> Option<u64> {
 }
 
 /// Kernel suspend bookkeeping: (cumulative hw-sleep us, last suspend's hw-sleep
-/// us, successes, failures). `last_hw_sleep` is the honest one -- see
+/// us, successes, failures). Both hw-sleep counts wrap at 2^32 us; see
 /// `Sample::last_hw_sleep_us`.
 fn suspend_stats() -> (Option<i64>, Option<i64>, Option<i64>, Option<i64>) {
     let base = Path::new("/sys/power/suspend_stats");
@@ -454,6 +454,9 @@ impl Reader {
             suspend_ok,
             suspend_fail,
             source: "sysfs".to_string(),
+            lpit_residency_us: read_i64(
+                "/sys/devices/system/cpu/cpuidle/low_power_idle_system_residency_us",
+            ),
         })
     }
 }

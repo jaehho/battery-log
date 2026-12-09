@@ -169,6 +169,10 @@ h2 { font-size: 13px; font-weight: 600; letter-spacing: -.005em; color: var(--te
 .resid { display: flex; align-items: center; gap: 8px; }
 .resid .track { flex: 1; height: 6px; border-radius: 99px; background: var(--surface1); overflow: hidden; }
 .resid .fill { display: block; height: 100%; background: var(--sapphire); border-radius: 99px; }
+.resid .fill.estimated {
+  background: repeating-linear-gradient(45deg,
+    var(--sapphire) 0 2px, color-mix(in srgb, var(--sapphire) 30%, transparent) 2px 5px);
+}
 
 /* ── the brushed stretch ──────────────────────────────────────────────── */
 /* A second note in a cardhead is meta ("drag to explain a stretch"), not a

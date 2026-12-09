@@ -66,18 +66,21 @@ pub struct Sample {
     /// between CLOCK_BOOTTIME (counts suspend) and CLOCK_MONOTONIC (does not),
     /// so it is exact even when nothing was there to observe the sleep.
     pub slept_s: Option<i64>,
-    /// Kernel counter: microseconds the platform has ever spent in real
-    /// hardware sleep. Cumulative, so only its delta means anything -- and on
-    /// this firmware the delta is not always trustworthy, hence the next field.
+    /// Kernel counter `total_hw_sleep`: the sum of every `last_hw_sleep`
+    /// since boot, so it wraps the same way.
     pub hw_sleep_us: Option<i64>,
     /// Microseconds of hardware sleep in the *most recent* suspend, read at
-    /// resume. Preferred over differencing `hw_sleep_us`: the running total
-    /// has been observed to jump by exactly 2^32 us across a 71-minute
-    /// suspend, which would read as 101% residency.
+    /// resume, modulo 2^32: the kernel truncates it, so a suspend over 71.6
+    /// minutes reads short (#13).
     pub last_hw_sleep_us: Option<i64>,
     pub suspend_ok: Option<i64>,
     pub suspend_fail: Option<i64>,
     pub source: String,
+    /// ACPI LPIT's system residency counter, in microseconds: the same
+    /// hardware sleep as `last_hw_sleep`, read from the same register, but
+    /// kept in 64 bits. Cumulative; only its delta across a suspend means
+    /// anything.
+    pub lpit_residency_us: Option<i64>,
 }
 
 /// CPU burned by one process between two samples.

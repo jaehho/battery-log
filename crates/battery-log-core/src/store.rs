@@ -12,7 +12,10 @@ pub const RETENTION_DAYS: i64 = 365;
 
 /// One `ALTER TABLE` per column added since the first release; see
 /// `Store::open_at`.
-const ADDED_COLUMNS: &[&str] = &["ALTER TABLE samples ADD COLUMN last_hw_sleep_us INTEGER"];
+const ADDED_COLUMNS: &[&str] = &[
+    "ALTER TABLE samples ADD COLUMN last_hw_sleep_us INTEGER",
+    "ALTER TABLE samples ADD COLUMN lpit_residency_us INTEGER",
+];
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS samples (
@@ -45,7 +48,8 @@ CREATE TABLE IF NOT EXISTS samples (
     last_hw_sleep_us  INTEGER,
     suspend_ok        INTEGER,
     suspend_fail      INTEGER,
-    source            TEXT NOT NULL DEFAULT 'sysfs'
+    source            TEXT NOT NULL DEFAULT 'sysfs',
+    lpit_residency_us INTEGER
 );
 CREATE INDEX IF NOT EXISTS samples_ts ON samples (ts);
 
@@ -85,7 +89,7 @@ const SAMPLE_COLS: &str = "ts, kind, boot_id, status, capacity, energy_uwh, full
     power_uw, voltage_uv, cycles, ac, profile, model, backlight, displays_on,
     external_displays, cpu_busy, deep_idle, load1, temp_c, wifi, bluetooth,
     elapsed_s, slept_s, hw_sleep_us, last_hw_sleep_us, suspend_ok,
-    suspend_fail, source";
+    suspend_fail, source, lpit_residency_us";
 
 fn read_sample(r: &rusqlite::Row) -> rusqlite::Result<Sample> {
     Ok(Sample {
@@ -119,6 +123,7 @@ fn read_sample(r: &rusqlite::Row) -> rusqlite::Result<Sample> {
         suspend_ok: r.get(27)?,
         suspend_fail: r.get(28)?,
         source: r.get(29)?,
+        lpit_residency_us: r.get(30)?,
     })
 }
 
@@ -196,9 +201,9 @@ impl Store {
                 power_uw, voltage_uv, cycles, ac, profile, model, backlight, displays_on,
                 external_displays, cpu_busy, deep_idle, load1, temp_c, wifi, bluetooth,
                 elapsed_s, slept_s, hw_sleep_us, last_hw_sleep_us, suspend_ok,
-                suspend_fail, source)
+                suspend_fail, source, lpit_residency_us)
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,
-                     ?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30)",
+                     ?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31)",
             params![
                 s.ts,
                 s.kind,
@@ -229,7 +234,8 @@ impl Store {
                 s.last_hw_sleep_us,
                 s.suspend_ok,
                 s.suspend_fail,
-                s.source
+                s.source,
+                s.lpit_residency_us
             ],
         )?;
         for (i, p) in procs.iter().enumerate() {
