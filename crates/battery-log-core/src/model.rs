@@ -77,8 +77,8 @@ pub struct Sample {
     pub suspend_fail: Option<i64>,
     pub source: String,
     /// ACPI LPIT's system residency counter, in microseconds: the same
-    /// hardware sleep as `last_hw_sleep`, read from the same register, but
-    /// kept in 64 bits. Cumulative; only its delta across a suspend means
+    /// hardware sleep as `last_hw_sleep`, but not cut to 32 bits of
+    /// microseconds. Cumulative; only its delta across a suspend means
     /// anything.
     pub lpit_residency_us: Option<i64>,
 }

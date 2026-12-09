@@ -108,7 +108,7 @@ learn, each pinned by a test in `crates/battery-log-core/tests/analysis.rs`:
 - **A sleep on the charger has no standby number.** Neither does one the pack
   came out of fuller than it went in. Both used to report 0.00 W, which is the
   most flattering possible lie.
-- **The kernel's hardware-sleep count wraps every 71.6 minutes.** `intel_pmc_core` truncates it to 32 bits of microseconds, so an 11-hour suspend at 99.9% read as 5% (#13). The daemon also records ACPI LPIT's counter of the same hardware register, which keeps 64 bits, and its delta says how many wraps a suspend lost. Older suspends get back as many wraps as fit in them, which is right for a deep sleep and overstates a shallow one, so the window hatches those as estimates. Until 2026-10-08 the running `total_hw_sleep` and the per-suspend `last_hw_sleep` disagreed, the latter reading 698 s for suspends of one to sixteen hours; where they disagree, or a reading claims more hardware sleep than there was sleep, no residency is shown.
+- **The kernel's hardware-sleep count wraps every 71.6 minutes.** `intel_pmc_core` truncates it to 32 bits of microseconds, so an 11-hour suspend at 99.9% read as 5% (#13). The daemon also records ACPI LPIT's counter of the same sleep, which is not cut that way, and its delta says how many wraps a suspend lost. Suspends without that counter get back as many wraps as fit in them, which is right for a deep sleep and overstates a shallow one, so the window hatches those as estimates. A reading of 0 (no deep sleep at all) or one past 2^32 µs (a driver that does not truncate, such as `amd_pmc`) gets none. Until 2026-10-08 the running `total_hw_sleep` and the per-suspend `last_hw_sleep` disagreed, the latter reading 698 s for suspends of one to sixteen hours; where they disagree, or a reading claims more hardware sleep than there was sleep, no residency is shown.
 - **A suspend across midnight belongs to both days.** Charging all of it to the
   first is how one day in the log came back thirty-two hours long.
 - **A hole is not a suspend.** A measured one has to exceed a minute; an
@@ -116,8 +116,7 @@ learn, each pinned by a test in `crates/battery-log-core/tests/analysis.rs`:
   changed `boot_id` means the machine was off, and a gap between UPower's
   seeded rows means nothing at all.
 
-The window carries the same distinction: solid marks are measured, hatched ones
-are estimated from the seeded rows UPower left behind.
+The window carries the same distinction: solid marks are measured, hatched ones are estimated, from the seeded rows UPower left behind, from a suspend the sampler did not see both ends of, or from a hardware-sleep count with wraps put back.
 
 ## Layout
 

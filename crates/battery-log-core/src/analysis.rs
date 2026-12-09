@@ -249,21 +249,23 @@ const HW_SLEEP_WRAP_US: i64 = 1 << 32;
 /// What two clocks that time one suspend can differ by from rounding.
 const CLOCK_SLACK_US: i64 = 2_000_000;
 
-/// How far LPIT's count may stray from the kernel's. Both read the same
-/// hardware register (intel_pmc_core finds its registers from LPIT's counter
-/// address), but each converts ticks to microseconds with its own tick length.
+/// How far LPIT's count may stray from the kernel's. Both count the same
+/// deep sleep, but each converts the platform's ticks to microseconds with
+/// its own tick length: intel_pmc_core's is fixed in the driver, LPIT's
+/// comes from the firmware's table.
 const TICK_LENGTH_SLACK: f64 = 0.001;
 
 /// Share of a suspend the platform spent in real hardware sleep, and whether
 /// it is an estimate.
 ///
 /// The kernel's per-suspend `last_hw_sleep`, or failing that the running
-/// `total_hw_sleep`, gives the residency modulo [`HW_SLEEP_WRAP_US`]. The
-/// LPIT counter does not wrap, so its delta says how many wraps a long
-/// suspend lost. Without it, as many wraps go back as fit in the suspend,
-/// which is right for a deep sleep (72 of the 77 long suspends logged before
-/// the counter come out at 99% or more) and overstates a shallow one, so that
-/// answer is marked estimated. Anything that lands outside 0..1 is not a
+/// `total_hw_sleep`, gives the residency modulo [`HW_SLEEP_WRAP_US`]. ACPI
+/// LPIT's counter is not cut to 32 bits of microseconds, so its delta says
+/// how many wraps a long suspend lost; it can still roll over itself, and a
+/// suspend across that has no delta. Without one, as many wraps go back as
+/// fit in the suspend, which is right for a deep sleep (70 of the 71 long
+/// suspends in #13 come out at 99% or more) and overstates a shallow one, so
+/// that answer is marked estimated. Anything that lands outside 0..1 is not a
 /// measurement, so it is dropped rather than clamped into looking plausible.
 fn hw_residency(prev: &Sample, cur: &Sample, slept_s: i64) -> Option<(f64, bool)> {
     if slept_s <= 0 {
@@ -290,12 +292,17 @@ fn hw_residency(prev: &Sample, cur: &Sample, slept_s: i64) -> Option<(f64, bool)
         (wraps >= 0 && gap <= CLOCK_SLACK_US as f64 + lpit as f64 * TICK_LENGTH_SLACK)
             .then_some(wraps)
     });
+    // 0 is the driver's own answer for a chip that never reached deep sleep,
+    // and a value past one wrap did not come through the cast: amd_pmc
+    // reports all 64 bits.
+    let may_have_wrapped = reported > 0 && reported < HW_SLEEP_WRAP_US;
     let (wraps, estimated) = match lost_wraps {
         Some(wraps) => (wraps, false),
-        None => {
-            let wraps = (window + CLOCK_SLACK_US - reported).max(0) / HW_SLEEP_WRAP_US;
-            (wraps, wraps > 0)
+        None if may_have_wrapped => {
+            let wraps = (window + CLOCK_SLACK_US - reported) / HW_SLEEP_WRAP_US;
+            (wraps.max(0), wraps > 0)
         }
+        None => (0, false),
     };
     let us = reported + wraps * HW_SLEEP_WRAP_US;
     // Hardware sleep is a subset of the suspend -- freeze and thaw are not in

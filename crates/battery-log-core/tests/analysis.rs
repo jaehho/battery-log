@@ -342,6 +342,35 @@ fn a_long_suspend_gets_back_the_wraps_the_kernel_dropped() {
     assert!(sleeps[0].hw_residency_estimated);
 }
 
+/// 0 is the kernel saying the chip never got to deep sleep, and a count past
+/// 2^32 us comes from a driver that does not truncate (amd_pmc): neither has
+/// wraps to put back.
+#[test]
+fn nothing_is_put_back_on_zero_or_on_a_full_count() {
+    let (_d, sleeps, ..) = analyse(&wrapped_sleep(36_000, 0, None));
+    assert_eq!(sleeps[0].hw_residency, Some(0.0));
+    assert!(!sleeps[0].hw_residency_estimated);
+
+    let (_d, sleeps, ..) = analyse(&wrapped_sleep(10_800, 5_400_000_000, None));
+    assert_eq!(sleeps[0].hw_residency, Some(0.5));
+    assert!(!sleeps[0].hw_residency_estimated);
+}
+
+/// The analysis reads the LPIT counter back from the store, so a column left
+/// out of the insert or read from the wrong place silently turns every
+/// residency into an estimate.
+#[test]
+fn the_lpit_counter_survives_the_store() {
+    let store = Store::open_at(std::path::Path::new(":memory:")).unwrap();
+    let rows = wrapped_sleep(10_800, 5_400_000_000 - (1 << 32), Some(5_400));
+    for row in &rows {
+        store.insert(row, &[]).unwrap();
+    }
+    let back = store.rows(0, i64::MAX).unwrap();
+    let lpit: Vec<_> = back.iter().map(|s| s.lpit_residency_us).collect();
+    assert_eq!(lpit, [Some(1_000_000), Some(5_401_000_000)]);
+}
+
 /// Putting back every wrap that fits assumes a deep sleep. Three hours at
 /// half residency would read as 90%; the LPIT counter, which does not wrap,
 /// says one wrap was lost, not two.
@@ -355,6 +384,11 @@ fn the_lpit_counter_says_how_many_wraps_were_lost() {
     let (_d, sleeps, ..) = analyse(&wrapped_sleep(10_800, truncated, None));
     assert_eq!(sleeps[0].hw_residency, Some(0.9));
     assert!(sleeps[0].hw_residency_estimated);
+
+    // Each driver has its own tick length, so LPIT may read a little low.
+    let (_d, sleeps, ..) = analyse(&wrapped_sleep(10_800, truncated, Some(5_397)));
+    assert_eq!(sleeps[0].hw_residency, Some(0.5));
+    assert!(!sleeps[0].hw_residency_estimated);
 
     // An LPIT count that matches no number of wraps is not trusted.
     let (_d, sleeps, ..) = analyse(&wrapped_sleep(10_800, truncated, Some(7_000)));
