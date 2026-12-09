@@ -68,6 +68,9 @@ pub struct Sleep {
     /// Share of the sleep the platform spent in real hardware sleep. `None`
     /// when the kernel does not report it; near zero means s2idle stayed awake.
     pub hw_residency: Option<f64>,
+    /// `hw_residency` adds back wraps of the kernel's 32-bit count that no
+    /// counter confirmed, on the assumption that the sleep was deep.
+    pub hw_residency_estimated: bool,
     /// The machine was plugged in for some of this, so nothing about standby
     /// drain can be read off it.
     pub on_ac: bool,
@@ -237,31 +240,75 @@ fn drained_wh(prev: &Sample, cur: &Sample) -> Option<f64> {
     }
 }
 
-/// Share of a suspend the platform spent in real hardware sleep.
+/// The kernel reports hardware sleep modulo this many microseconds (71.6
+/// minutes): intel_pmc_core casts it to u32 before handing it over
+/// (`pm_report_hw_sleep_time((u32)...)` in drivers/platform/x86/intel/pmc/core.c,
+/// v7.3), so `last_hw_sleep` and the `total_hw_sleep` built from it wrap (#13).
+const HW_SLEEP_WRAP_US: i64 = 1 << 32;
+
+/// What two clocks that time one suspend can differ by from rounding.
+const CLOCK_SLACK_US: i64 = 2_000_000;
+
+/// How far LPIT's count may stray from the kernel's. Both count the same
+/// deep sleep, but each converts the platform's ticks to microseconds with
+/// its own tick length: intel_pmc_core's is fixed in the driver, LPIT's
+/// comes from the firmware's table.
+const TICK_LENGTH_SLACK: f64 = 0.001;
+
+/// Share of a suspend the platform spent in real hardware sleep, and whether
+/// it is an estimate.
 ///
-/// Prefer the kernel's per-suspend `last_hw_sleep`, read at resume. The
-/// running `total_hw_sleep` is the fallback, and it is only a fallback: on
-/// this firmware it has been seen to advance by exactly 2^32 us across a
-/// 71-minute suspend. Anything that lands outside 0..1 is that bug, not a
+/// The kernel's per-suspend `last_hw_sleep`, or failing that the running
+/// `total_hw_sleep`, gives the residency modulo [`HW_SLEEP_WRAP_US`]. ACPI
+/// LPIT's counter is not cut to 32 bits of microseconds, so its delta says
+/// how many wraps a long suspend lost; it can still roll over itself, and a
+/// suspend across that has no delta. Without one, as many wraps go back as
+/// fit in the suspend, which is right for a deep sleep (70 of the 71 long
+/// suspends in #13 come out at 99% or more) and overstates a shallow one, so
+/// that answer is marked estimated. Anything that lands outside 0..1 is not a
 /// measurement, so it is dropped rather than clamped into looking plausible.
-fn hw_residency(prev: &Sample, cur: &Sample, slept_s: i64) -> Option<f64> {
+fn hw_residency(prev: &Sample, cur: &Sample, slept_s: i64) -> Option<(f64, bool)> {
     if slept_s <= 0 {
         return None;
     }
-    let window = slept_s as f64 * 1e6;
-    let per_suspend = match cur.last_hw_sleep_us {
-        Some(us) if cur.kind == "resume" && us >= 0 => Some(us as f64),
+    let window = slept_s * 1_000_000;
+    let delta = |a: Option<i64>, b: Option<i64>| match (a, b) {
+        (Some(a), Some(b)) if b >= a => Some(b - a),
         _ => None,
     };
-    let from_total = match (prev.hw_sleep_us, cur.hw_sleep_us) {
-        (Some(a), Some(b)) if b >= a => Some((b - a) as f64),
-        _ => None,
+    let from_total = delta(prev.hw_sleep_us, cur.hw_sleep_us);
+    let per_suspend = cur
+        .last_hw_sleep_us
+        .filter(|&us| cur.kind == "resume" && us >= 0);
+    // Until 2026-10-08 the two disagreed by a constant hour, and the
+    // per-suspend count read 698 s for suspends of one to sixteen hours.
+    if matches!((from_total, per_suspend), (Some(t), Some(p)) if t != p) {
+        return None;
+    }
+    let reported = per_suspend.or(from_total)?;
+    let lost_wraps = delta(prev.lpit_residency_us, cur.lpit_residency_us).and_then(|lpit| {
+        let wraps = ((lpit - reported) as f64 / HW_SLEEP_WRAP_US as f64).round() as i64;
+        let gap = (lpit - reported - wraps * HW_SLEEP_WRAP_US).abs() as f64;
+        (wraps >= 0 && gap <= CLOCK_SLACK_US as f64 + lpit as f64 * TICK_LENGTH_SLACK)
+            .then_some(wraps)
+    });
+    // 0 is the driver's own answer for a chip that never reached deep sleep,
+    // and a value past one wrap did not come through the cast: amd_pmc
+    // reports all 64 bits.
+    let may_have_wrapped = reported > 0 && reported < HW_SLEEP_WRAP_US;
+    let (wraps, estimated) = match lost_wraps {
+        Some(wraps) => (wraps, false),
+        None if may_have_wrapped => {
+            let wraps = (window + CLOCK_SLACK_US - reported) / HW_SLEEP_WRAP_US;
+            (wraps.max(0), wraps > 0)
+        }
+        None => (0, false),
     };
-    let us = per_suspend.or(from_total)?;
+    let us = reported + wraps * HW_SLEEP_WRAP_US;
     // Hardware sleep is a subset of the suspend -- freeze and thaw are not in
-    // it -- so it can never genuinely exceed `slept_s`. Allow two seconds for
-    // the two clocks rounding against each other and reject the rest.
-    (us >= 0.0 && us <= window + 2e6).then(|| round2((us / window).min(1.0)))
+    // it -- so it can never genuinely exceed `slept_s`.
+    (us <= window + CLOCK_SLACK_US)
+        .then(|| (round2((us as f64 / window as f64).min(1.0)), estimated))
 }
 
 /// Split an interval into the local days it spans, as (day, hours).
@@ -491,7 +538,10 @@ pub fn analyse(rows: &[Sample]) -> Analysis {
             } else {
                 slept.max(0) as f64 / 3600.0
             };
-            let residency = hw_residency(prev, cur, slept);
+            // The kernel's counters start again at boot.
+            let residency = (!powered_off)
+                .then(|| hw_residency(prev, cur, slept))
+                .flatten();
             // Charge that arrived from the wall is not standby drain, and a
             // sleep that straddled a plug-in cannot be split. Say so.
             let on_ac = prev.ac != 0 || cur.ac != 0;
@@ -533,7 +583,8 @@ pub fn analyse(rows: &[Sample]) -> Analysis {
                 },
                 cap_from: prev.capacity,
                 cap_to: cur.capacity,
-                hw_residency: residency,
+                hw_residency: residency.map(|(share, _)| share),
+                hw_residency_estimated: residency.is_some_and(|(_, estimated)| estimated),
                 on_ac,
                 powered_off,
                 exact: prev.kind == "presleep" && cur.kind == "resume",

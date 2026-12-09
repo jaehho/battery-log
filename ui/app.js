@@ -639,7 +639,9 @@ function renderSleep(d) {
         : "None of them has a readable drain yet.")
     + (offs ? ` ${offs} power-off${offs > 1 ? "s" : ""}.` : "")
     + " A filled mark means the sampler was awake for both ends of the suspend;"
-    + " hardware-sleep residency is only there for those.";
+    + " hardware-sleep residency is only there for those. A hatched residency is an"
+    + " estimate: the kernel's count wraps every 71.6 minutes, and the wraps it dropped"
+    + " are put back as if the whole sleep was deep.";
 
   $("sleepList").innerHTML = sleeps.slice(0, 60).map((s) => {
     const from = new Date(s.start * 1000), to = new Date(s.end * 1000);
@@ -660,8 +662,9 @@ function renderSleep(d) {
       <span class="muted">${s.cap_from ?? "?"}% → ${s.cap_to ?? "?"}%</span>
       <span>${draw}</span>
       ${r != null
-        ? `<span class="resid" title="share of the suspend the platform spent in real hardware sleep">
-             <span class="track"><i class="fill" style="width:${Math.max(1.5, r * 100)}%"></i></span>
+        ? `<span class="resid" title="share of the suspend the platform spent in real hardware sleep${
+             s.hw_residency_estimated ? ", estimated" : ""}">
+             <span class="track"><i class="fill${s.hw_residency_estimated ? " estimated" : ""}" style="width:${Math.max(1.5, r * 100)}%"></i></span>
              <span class="muted">${pct(r)} hw</span></span>`
         : `<span></span>`}
     </div>`;
@@ -681,7 +684,8 @@ function renderSleep(d) {
       return `<b>${new Date(s.start * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</b>
         <div class="row">${fmtH(s.hours)} asleep</div>
         <div class="row">${s.drained_wh.toFixed(2)} Wh (${s.watts.toFixed(2)} W)</div>
-        ${s.hw_residency != null ? `<div class="row">${pct(s.hw_residency)} in hardware sleep</div>` : ""}
+        ${s.hw_residency != null ? `<div class="row">${pct(s.hw_residency)} in hardware sleep${
+          s.hw_residency_estimated ? " (estimated)" : ""}</div>` : ""}
         <div class="row">${s.cap_from}% → ${s.cap_to}%</div>
         <div class="row">${s.exact ? "measured at the boundary" : "inferred from the gap"}</div>`;
     },

@@ -257,7 +257,7 @@ fn a_sleep_on_ac_reports_nothing_rather_than_zero() {
 
 /// `total_hw_sleep` on this firmware has jumped by exactly 2^32 us across a
 /// 71-minute suspend, which reads as 101% of the sleep spent in hardware
-/// sleep. Prefer the per-suspend counter; drop anything impossible.
+/// sleep. Drop anything impossible rather than clamp it.
 #[test]
 fn an_impossible_residency_is_dropped_not_clamped() {
     let mk = |total: i64, last: Option<i64>| {
@@ -283,16 +283,117 @@ fn an_impossible_residency_is_dropped_not_clamped() {
         sleeps[0].hw_residency
     );
 
-    let good = {
+    // September's kernel: the per-suspend count said 698 s while the total
+    // moved by 2^32 us. Neither is a measurement when the two disagree.
+    let disagreeing = {
         let mut s = mk(73_014_444_032, Some(698_143_532));
         s.ts = 6_000_000 + 4_267;
         s.kind = "resume".into();
         s.slept_s = Some(4_267);
         s
     };
-    let (_d, sleeps, ..) = analyse(&[before, good]);
-    let r = sleeps[0].hw_residency.expect("last_hw_sleep is usable");
-    assert!((r - 0.16).abs() < 0.01, "residency {r}");
+    let (_d, sleeps, ..) = analyse(&[before, disagreeing]);
+    assert!(
+        sleeps[0].hw_residency.is_none(),
+        "{:?}",
+        sleeps[0].hw_residency
+    );
+}
+
+/// One suspend across the kernel's 32-bit wrap: `slept_s` and
+/// `last_hw_sleep`, and an LPIT counter that moved by `lpit_s` if given.
+fn wrapped_sleep(slept_s: i64, last_us: i64, lpit_s: Option<i64>) -> Vec<Sample> {
+    let mut before = sample(7_000_000, "Discharging", 50.0);
+    before.kind = "presleep".into();
+    before.hw_sleep_us = Some(0);
+    before.lpit_residency_us = lpit_s.map(|_| 1_000_000);
+    let mut after = sample(7_000_000 + slept_s, "Discharging", 49.0);
+    after.kind = "resume".into();
+    after.slept_s = Some(slept_s);
+    after.hw_sleep_us = Some(last_us);
+    after.last_hw_sleep_us = Some(last_us);
+    after.lpit_residency_us = lpit_s.map(|s| 1_000_000 + s * 1_000_000);
+    vec![before, after]
+}
+
+/// A machine that was off spent no time in hardware sleep, and the counters
+/// on either side belong to different boots: a long outage would otherwise
+/// get back every wrap that fits in it.
+#[test]
+fn a_power_off_has_no_residency() {
+    let mut rows = wrapped_sleep(36_000, 0, None);
+    rows[0].kind = "tick".into();
+    rows[1].kind = "start".into();
+    rows[1].boot_id = "boot-b".into();
+    rows[1].slept_s = None;
+    rows[1].last_hw_sleep_us = None;
+    let (_d, sleeps, ..) = analyse(&rows);
+    assert!(sleeps[0].powered_off);
+    assert_eq!(sleeps[0].hw_residency, None);
+}
+
+/// The kernel truncates hardware sleep to 32 bits of microseconds, so a
+/// suspend past 71.6 minutes reads short: this logged one, 40,867 s asleep,
+/// came back as 2,177 s (5%). Nine lost wraps fit in it, which makes it 99.9%.
+#[test]
+fn a_long_suspend_gets_back_the_wraps_the_kernel_dropped() {
+    let (_d, sleeps, ..) = analyse(&wrapped_sleep(40_867, 2_177_390_400, None));
+    assert_eq!(sleeps[0].hw_residency, Some(1.0));
+    assert!(sleeps[0].hw_residency_estimated);
+}
+
+/// 0 is the kernel saying the chip never got to deep sleep, and a count past
+/// 2^32 us comes from a driver that does not truncate (amd_pmc): neither has
+/// wraps to put back.
+#[test]
+fn nothing_is_put_back_on_zero_or_on_a_full_count() {
+    let (_d, sleeps, ..) = analyse(&wrapped_sleep(36_000, 0, None));
+    assert_eq!(sleeps[0].hw_residency, Some(0.0));
+    assert!(!sleeps[0].hw_residency_estimated);
+
+    let (_d, sleeps, ..) = analyse(&wrapped_sleep(10_800, 5_400_000_000, None));
+    assert_eq!(sleeps[0].hw_residency, Some(0.5));
+    assert!(!sleeps[0].hw_residency_estimated);
+}
+
+/// The analysis reads the LPIT counter back from the store, so a column left
+/// out of the insert or read from the wrong place silently turns every
+/// residency into an estimate.
+#[test]
+fn the_lpit_counter_survives_the_store() {
+    let store = Store::open_at(std::path::Path::new(":memory:")).unwrap();
+    let rows = wrapped_sleep(10_800, 5_400_000_000 - (1 << 32), Some(5_400));
+    for row in &rows {
+        store.insert(row, &[]).unwrap();
+    }
+    let back = store.rows(0, i64::MAX).unwrap();
+    let lpit: Vec<_> = back.iter().map(|s| s.lpit_residency_us).collect();
+    assert_eq!(lpit, [Some(1_000_000), Some(5_401_000_000)]);
+}
+
+/// Putting back every wrap that fits assumes a deep sleep. Three hours at
+/// half residency would read as 90%; the LPIT counter, which does not wrap,
+/// says one wrap was lost, not two.
+#[test]
+fn the_lpit_counter_says_how_many_wraps_were_lost() {
+    let truncated = 5_400_000_000 - (1 << 32);
+    let (_d, sleeps, ..) = analyse(&wrapped_sleep(10_800, truncated, Some(5_403)));
+    assert_eq!(sleeps[0].hw_residency, Some(0.5));
+    assert!(!sleeps[0].hw_residency_estimated);
+
+    let (_d, sleeps, ..) = analyse(&wrapped_sleep(10_800, truncated, None));
+    assert_eq!(sleeps[0].hw_residency, Some(0.9));
+    assert!(sleeps[0].hw_residency_estimated);
+
+    // Each driver has its own tick length, so LPIT may read a little low.
+    let (_d, sleeps, ..) = analyse(&wrapped_sleep(10_800, truncated, Some(5_397)));
+    assert_eq!(sleeps[0].hw_residency, Some(0.5));
+    assert!(!sleeps[0].hw_residency_estimated);
+
+    // An LPIT count that matches no number of wraps is not trusted.
+    let (_d, sleeps, ..) = analyse(&wrapped_sleep(10_800, truncated, Some(7_000)));
+    assert_eq!(sleeps[0].hw_residency, Some(0.9));
+    assert!(sleeps[0].hw_residency_estimated);
 }
 
 /// A suspend that starts before midnight belongs to both days. Charging the
