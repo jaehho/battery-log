@@ -40,6 +40,16 @@ fn brush_at(ts: i64) -> (String, f64) {
     (local_day(ts), minute)
 }
 
+/// A day on which no time zone changes its clocks.
+const ORDINARY_DAY: &str = "2026-03-11";
+
+/// Noon on an ordinary local day, where a fixture that must stay on one day
+/// starts. A fixed timestamp falls near local midnight in some time zone, and
+/// the walk then splits the fixture over two days.
+fn local_noon() -> i64 {
+    day_start(ORDINARY_DAY) + 12 * 3600
+}
+
 /// A discharge at a known rate must come back as that rate.
 #[test]
 fn measures_the_obvious_discharge() {
@@ -47,7 +57,7 @@ fn measures_the_obvious_discharge() {
     // 12 W for an hour: 12 Wh out of the pack, one sample a minute.
     for i in 0..=60 {
         rows.push(sample(
-            1_000_000 + i * 60,
+            local_noon() + i * 60,
             "Discharging",
             60.0 - 0.2 * i as f64,
         ));
@@ -151,8 +161,8 @@ fn seeded_gaps_are_attributed_to_nothing() {
 /// different thing from a suspend and must not be averaged in with them.
 #[test]
 fn a_reboot_is_not_a_suspend() {
-    let a = sample(5_000_000, "Discharging", 40.0);
-    let mut b = sample(5_000_000 + 3600, "Discharging", 39.5);
+    let a = sample(local_noon(), "Discharging", 40.0);
+    let mut b = sample(local_noon() + 3600, "Discharging", 39.5);
     b.boot_id = "boot-b".into();
     b.slept_s = Some(0);
     let (days, sleeps, ..) = analyse(&[a, b]);
@@ -225,12 +235,12 @@ fn a_recalibration_mid_sleep_does_not_erase_the_drain() {
 #[test]
 fn a_sleep_on_ac_reports_nothing_rather_than_zero() {
     let before = {
-        let mut s = sample(5_000_000, "Discharging", 53.35);
+        let mut s = sample(local_noon(), "Discharging", 53.35);
         s.kind = "presleep".into();
         s
     };
     let after = {
-        let mut s = sample(5_000_000 + 4_267, "Charging", 53.39);
+        let mut s = sample(local_noon() + 4_267, "Charging", 53.39);
         s.kind = "resume".into();
         s.slept_s = Some(4_267);
         s
@@ -290,7 +300,7 @@ fn an_impossible_residency_is_dropped_not_clamped() {
 #[test]
 fn a_sleep_across_midnight_is_split_between_the_days() {
     // 22:00 local to 14:00 the next day: 2 h on the first day, 14 h on the second.
-    let start = day_start("2026-03-11") + 22 * 3600;
+    let start = day_start(ORDINARY_DAY) + 22 * 3600;
     let before = {
         let mut s = sample(start, "Discharging", 60.0);
         s.kind = "presleep".into();
@@ -314,7 +324,7 @@ fn a_sleep_across_midnight_is_split_between_the_days() {
     }
     let total: f64 = days.iter().map(|d| d.asleep_h).sum();
     assert!((total - 16.0).abs() < 0.01, "total {total}");
-    let first = days.iter().find(|d| d.date == "2026-03-11").unwrap();
+    let first = days.iter().find(|d| d.date == ORDINARY_DAY).unwrap();
     assert!(
         (first.asleep_h - 2.0).abs() < 0.01,
         "first day {}",
@@ -347,7 +357,7 @@ fn a_gap_that_gained_charge_is_not_zero_watt_standby() {
 #[test]
 fn a_stretch_reads_as_the_fraction_of_the_day_it_covers() {
     let mut rows = Vec::new();
-    // 12 W for an hour, one sample a minute -- the first test's fixture.
+    // 12 W for an hour, one sample a minute.
     for i in 0..=60 {
         rows.push(sample(
             1_000_000 + i * 60,

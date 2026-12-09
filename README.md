@@ -139,6 +139,6 @@ scripts/                   the live wrapper `make install` lays down, and the ch
 packaging/                 AUR recipe, user service, launcher entry
 ```
 
-`make test` covers the interval walk, which is where every number comes from and whose failure mode is a plausible-looking wrong chart — plus the install wrapper, whose failure mode is silently running nothing, and the window's calls, whose failure mode is a key Tauri never reads (`scripts/test-invoke-keys`).
+`make test` covers the interval walk, which is where every number comes from and whose failure mode is a plausible-looking wrong chart, under every time zone in `zone1970.tab` (`scripts/test-zones`), since a fixture can pass in one zone and fail where it sits near midnight — plus the install wrapper, whose failure mode is silently running nothing, and the window's calls, whose failure mode is a key Tauri never reads (`scripts/test-invoke-keys`).
 
 `make lint` runs clippy with warnings as errors, then `cargo fmt --check`. `make help` lists every target.
