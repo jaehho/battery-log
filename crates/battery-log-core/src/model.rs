@@ -81,6 +81,12 @@ pub struct Sample {
     /// microseconds. Cumulative; only its delta across a suspend means
     /// anything.
     pub lpit_residency_us: Option<i64>,
+    /// Kernel `max_hw_sleep`: the most hardware sleep its driver can report
+    /// for one suspend. intel_pmc_core gives its counter's span, (2^32 - 1)
+    /// of its ticks, although it cuts `last_hw_sleep` to 32 bits of
+    /// microseconds; amd_pmc reports U64_MAX, kept here as `i64::MAX`, and
+    /// cuts nothing (#15).
+    pub max_hw_sleep_us: Option<i64>,
 }
 
 /// CPU burned by one process between two samples.

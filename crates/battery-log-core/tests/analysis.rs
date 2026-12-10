@@ -3,7 +3,7 @@
 //! fixtures pin the rules that were got wrong at least once.
 
 use battery_log_core::analysis::{
-    analyse, day_start, local_day, stretch_from_rows, window_summary,
+    analyse, day_start, hw_sleep, local_day, stretch_from_rows, window_summary, HwSleep, Sleep,
 };
 use battery_log_core::model::Sample;
 use battery_log_core::store::Store;
@@ -356,19 +356,42 @@ fn nothing_is_put_back_on_zero_or_on_a_full_count() {
     assert!(!sleeps[0].hw_residency_estimated);
 }
 
-/// The analysis reads the LPIT counter back from the store, so a column left
-/// out of the insert or read from the wrong place silently turns every
-/// residency into an estimate.
+/// amd_pmc hands over all 64 bits, and says so with an unlimited
+/// `max_hw_sleep`: three hours at 30% is 3,240 s, under one wrap, and stays
+/// 30%. intel_pmc_core's limit is its counter's span, and its count of the
+/// same sleep gets its wraps back as before.
 #[test]
-fn the_lpit_counter_survives_the_store() {
+fn only_a_truncating_driver_gets_wraps_back() {
+    let with_limit = |limit: i64| {
+        let mut rows = wrapped_sleep(10_800, 3_240_000_000, None);
+        rows[1].max_hw_sleep_us = Some(limit);
+        rows
+    };
+    let (_d, sleeps, ..) = analyse(&with_limit(i64::MAX));
+    assert_eq!(sleeps[0].hw_residency, Some(0.3));
+    assert!(!sleeps[0].hw_residency_estimated);
+
+    let (_d, sleeps, ..) = analyse(&with_limit(523_986_009_990));
+    assert_eq!(sleeps[0].hw_residency, Some(0.7));
+    assert!(sleeps[0].hw_residency_estimated);
+}
+
+/// The analysis reads the LPIT counter and the driver's limit back from the
+/// store, so a column left out of the insert or read from the wrong place
+/// silently turns every residency into an estimate, or AMD's into one.
+#[test]
+fn the_lpit_counter_and_the_limit_survive_the_store() {
     let store = Store::open_at(std::path::Path::new(":memory:")).unwrap();
-    let rows = wrapped_sleep(10_800, 5_400_000_000 - (1 << 32), Some(5_400));
+    let mut rows = wrapped_sleep(10_800, 5_400_000_000 - (1 << 32), Some(5_400));
+    rows[1].max_hw_sleep_us = Some(i64::MAX);
     for row in &rows {
         store.insert(row, &[]).unwrap();
     }
     let back = store.rows(0, i64::MAX).unwrap();
     let lpit: Vec<_> = back.iter().map(|s| s.lpit_residency_us).collect();
     assert_eq!(lpit, [Some(1_000_000), Some(5_401_000_000)]);
+    let limits: Vec<_> = back.iter().map(|s| s.max_hw_sleep_us).collect();
+    assert_eq!(limits, [None, Some(i64::MAX)]);
 }
 
 /// Putting back every wrap that fits assumes a deep sleep. Three hours at
@@ -600,4 +623,59 @@ fn a_brush_with_no_rows_inside_still_reads_the_suspend() {
     for suffix in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{}", path.display(), suffix));
     }
+}
+
+/// With neither intel_pmc_core nor amd_pmc, the kernel's counters and its
+/// `max_hw_sleep` stay 0, and a 0 there measures nothing.
+#[test]
+fn no_driver_no_residency() {
+    let mut rows = wrapped_sleep(36_000, 0, None);
+    rows[1].max_hw_sleep_us = Some(0);
+    let (_d, sleeps, ..) = analyse(&rows);
+    assert_eq!(sleeps[0].hw_residency, None);
+}
+
+fn sleep_at(hours: f64, residency: f64, estimated: bool) -> Sleep {
+    Sleep {
+        start: 0,
+        end: (hours * 3600.0) as i64,
+        hours,
+        drained_wh: None,
+        watts: None,
+        cap_from: None,
+        cap_to: None,
+        hw_residency: Some(residency),
+        hw_residency_estimated: estimated,
+        on_ac: true,
+        powered_off: false,
+        exact: true,
+    }
+}
+
+/// An estimate cannot read low, so a shallow sleep among long estimated ones
+/// would vanish from the figure if they were mixed (#14); the figure weighs
+/// by hours and says what it left out.
+#[test]
+fn hardware_sleep_leaves_out_estimates_and_weighs_by_hours() {
+    let shallow = sleep_at(2.0, 0.3, false);
+    let short = sleep_at(0.5, 0.9, false);
+    let long = sleep_at(10.0, 1.0, true);
+    let hw = hw_sleep(&[shallow.clone(), short, long.clone()]).unwrap();
+    assert!((hw.share - 0.42).abs() < 1e-9, "{hw:?}");
+    assert_eq!(
+        (hw.hours, hw.estimated, hw.estimated_hours_left_out),
+        (2.5, false, 10.0)
+    );
+    assert_eq!(
+        hw_sleep(&[long]),
+        Some(HwSleep {
+            share: 1.0,
+            hours: 10.0,
+            estimated: true,
+            estimated_hours_left_out: 0.0
+        })
+    );
+    let blip = sleep_at(0.02, 0.0, false);
+    assert_eq!(hw_sleep(&[blip]), None);
+    assert_eq!(hw_sleep(&[shallow]).map(|h| h.share), Some(0.3));
 }

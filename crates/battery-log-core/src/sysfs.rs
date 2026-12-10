@@ -23,6 +23,12 @@ fn read_i64(path: impl AsRef<Path>) -> Option<i64> {
     read(path)?.parse().ok()
 }
 
+/// A u64 counter, with values past `i64::MAX` kept as `i64::MAX`.
+fn read_u64_saturating(path: impl AsRef<Path>) -> Option<i64> {
+    let value: u64 = read(path)?.parse().ok()?;
+    Some(i64::try_from(value).unwrap_or(i64::MAX))
+}
+
 fn read_f64(path: impl AsRef<Path>) -> Option<f64> {
     read(path)?.parse().ok()
 }
@@ -457,6 +463,7 @@ impl Reader {
             lpit_residency_us: read_i64(
                 "/sys/devices/system/cpu/cpuidle/low_power_idle_system_residency_us",
             ),
+            max_hw_sleep_us: read_u64_saturating("/sys/power/suspend_stats/max_hw_sleep"),
         })
     }
 }
@@ -515,4 +522,25 @@ pub fn desktop_palette() -> std::collections::BTreeMap<String, String> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// amd_pmc's `max_hw_sleep` is U64_MAX, past what an i64 holds; read as
+    /// one it would be lost, and every AMD row taken for Intel's again (#15).
+    #[test]
+    fn a_u64_past_i64_max_is_kept_as_i64_max() {
+        let path = std::env::temp_dir().join(format!("battery-log-u64-{}", std::process::id()));
+        for (text, want) in [
+            ("18446744073709551615\n", Some(i64::MAX)),
+            ("523986009990\n", Some(523_986_009_990)),
+            ("not a number\n", None),
+        ] {
+            fs::write(&path, text).unwrap();
+            assert_eq!(read_u64_saturating(&path), want, "{text:?}");
+        }
+        fs::remove_file(&path).unwrap();
+    }
 }

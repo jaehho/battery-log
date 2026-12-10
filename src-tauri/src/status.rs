@@ -84,21 +84,30 @@ pub fn print() -> Result<(), Box<dyn std::error::Error>> {
     if !measured.is_empty() {
         let slept: f64 = measured.iter().map(|s| s.hours).sum();
         let lost: f64 = measured.iter().flat_map(|s| s.drained_wh).sum();
-        let residency: Vec<f64> = sleeps.iter().filter_map(|s| s.hw_residency).collect();
-        let mut line = format!(
+        println!(
             "standby  {:.2} W asleep ({} over {} of {} sleeps)",
             lost / slept.max(0.001),
             hm(slept),
             measured.len(),
             sleeps.len()
         );
-        if !residency.is_empty() {
-            line.push_str(&format!(
-                ", {:.0}% in hardware sleep",
-                100.0 * residency.iter().sum::<f64>() / residency.len() as f64
-            ));
-        }
-        println!("{line}");
+    }
+    if let Some(hw) = &d.hw_sleep {
+        let note = if hw.estimated {
+            ", estimated with lost wraps put back".to_string()
+        } else if hw.estimated_hours_left_out > 0.0 {
+            format!(
+                ", leaving out {} estimated",
+                hm(hw.estimated_hours_left_out)
+            )
+        } else {
+            String::new()
+        };
+        println!(
+            "hw sleep {:.0}% of {} asleep{note}",
+            100.0 * hw.share,
+            hm(hw.hours)
+        );
     }
 
     println!(
