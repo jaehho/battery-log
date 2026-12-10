@@ -523,3 +523,24 @@ pub fn desktop_palette() -> std::collections::BTreeMap<String, String> {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// amd_pmc's `max_hw_sleep` is U64_MAX, past what an i64 holds; read as
+    /// one it would be lost, and every AMD row taken for Intel's again (#15).
+    #[test]
+    fn a_u64_past_i64_max_is_kept_as_i64_max() {
+        let path = std::env::temp_dir().join(format!("battery-log-u64-{}", std::process::id()));
+        for (text, want) in [
+            ("18446744073709551615\n", Some(i64::MAX)),
+            ("523986009990\n", Some(523_986_009_990)),
+            ("not a number\n", None),
+        ] {
+            fs::write(&path, text).unwrap();
+            assert_eq!(read_u64_saturating(&path), want, "{text:?}");
+        }
+        fs::remove_file(&path).unwrap();
+    }
+}

@@ -3,7 +3,7 @@
 //! fixtures pin the rules that were got wrong at least once.
 
 use battery_log_core::analysis::{
-    analyse, day_start, local_day, stretch_from_rows, window_summary,
+    analyse, day_start, hw_sleep, local_day, stretch_from_rows, window_summary, HwSleep, Sleep,
 };
 use battery_log_core::model::Sample;
 use battery_log_core::store::Store;
@@ -623,4 +623,59 @@ fn a_brush_with_no_rows_inside_still_reads_the_suspend() {
     for suffix in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{}", path.display(), suffix));
     }
+}
+
+/// With neither intel_pmc_core nor amd_pmc, the kernel's counters and its
+/// `max_hw_sleep` stay 0, and a 0 there measures nothing.
+#[test]
+fn no_driver_no_residency() {
+    let mut rows = wrapped_sleep(36_000, 0, None);
+    rows[1].max_hw_sleep_us = Some(0);
+    let (_d, sleeps, ..) = analyse(&rows);
+    assert_eq!(sleeps[0].hw_residency, None);
+}
+
+fn sleep_at(hours: f64, residency: f64, estimated: bool) -> Sleep {
+    Sleep {
+        start: 0,
+        end: (hours * 3600.0) as i64,
+        hours,
+        drained_wh: None,
+        watts: None,
+        cap_from: None,
+        cap_to: None,
+        hw_residency: Some(residency),
+        hw_residency_estimated: estimated,
+        on_ac: true,
+        powered_off: false,
+        exact: true,
+    }
+}
+
+/// An estimate cannot read low, so a shallow sleep among long estimated ones
+/// would vanish from the figure if they were mixed (#14); the figure weighs
+/// by hours and says what it left out.
+#[test]
+fn hardware_sleep_leaves_out_estimates_and_weighs_by_hours() {
+    let shallow = sleep_at(2.0, 0.3, false);
+    let short = sleep_at(0.5, 0.9, false);
+    let long = sleep_at(10.0, 1.0, true);
+    let hw = hw_sleep(&[shallow.clone(), short, long.clone()]).unwrap();
+    assert!((hw.share - 0.42).abs() < 1e-9, "{hw:?}");
+    assert_eq!(
+        (hw.hours, hw.estimated, hw.estimated_hours_left_out),
+        (2.5, false, 10.0)
+    );
+    assert_eq!(
+        hw_sleep(&[long]),
+        Some(HwSleep {
+            share: 1.0,
+            hours: 10.0,
+            estimated: true,
+            estimated_hours_left_out: 0.0
+        })
+    );
+    let blip = sleep_at(0.02, 0.0, false);
+    assert_eq!(hw_sleep(&[blip]), None);
+    assert_eq!(hw_sleep(&[shallow]).map(|h| h.share), Some(0.3));
 }

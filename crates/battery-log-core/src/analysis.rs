@@ -133,6 +133,8 @@ pub struct Dashboard {
     pub days: Vec<DayAgg>,
     pub curve: BTreeMap<String, Curve>,
     pub sleeps: Vec<Sleep>,
+    /// The hardware-sleep figure the window and `battery-log status` show.
+    pub hw_sleep: Option<HwSleep>,
     pub by_hour: Vec<Bucket>,
     pub by_profile: Vec<Bucket>,
     pub by_display: Vec<Bucket>,
@@ -140,6 +142,57 @@ pub struct Dashboard {
     pub by_cpu: Vec<Bucket>,
     pub top_procs: Vec<ProcDelta>,
     pub log: LogInfo,
+}
+
+/// How much of its suspends the platform spent in hardware sleep, weighted by
+/// hours, as one figure.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct HwSleep {
+    pub share: f64,
+    /// The hours of suspend the share is taken over.
+    pub hours: f64,
+    /// Nothing was measured, so the share is taken over estimates.
+    pub estimated: bool,
+    /// Hours of estimated residency left out of a measured share.
+    pub estimated_hours_left_out: f64,
+}
+
+/// Suspends shorter than this (three minutes) are left out of the summary
+/// figures: their few seconds of rounding would weigh as much as their length.
+pub const SUMMARY_MIN_SLEEP_H: f64 = 0.05;
+
+/// The hardware-sleep share over measured suspends only: an estimate puts back
+/// every wrap that fits in its suspend, so it cannot come out low, and
+/// averaged in it would hide a suspend that slept shallow (#14). With nothing
+/// measured, the share over the estimates, marked as such. Weighted by hours:
+/// a 16-hour sleep at 7% and a 20-minute one at 90% do not average to half.
+pub fn hw_sleep(sleeps: &[Sleep]) -> Option<HwSleep> {
+    let (estimated, measured): (Vec<&Sleep>, Vec<&Sleep>) = sleeps
+        .iter()
+        .filter(|s| !s.powered_off && s.hours > SUMMARY_MIN_SLEEP_H && s.hw_residency.is_some())
+        .partition(|s| s.hw_residency_estimated);
+    let hours = |set: &[&Sleep]| set.iter().map(|s| s.hours).sum::<f64>();
+    let only_estimates = measured.is_empty();
+    let used = if only_estimates {
+        &estimated
+    } else {
+        &measured
+    };
+    let used_hours = hours(used);
+    (used_hours > 0.0).then(|| HwSleep {
+        share: used
+            .iter()
+            .flat_map(|s| s.hw_residency.map(|r| r * s.hours))
+            .sum::<f64>()
+            / used_hours,
+        hours: used_hours,
+        estimated: only_estimates,
+        estimated_hours_left_out: if only_estimates {
+            0.0
+        } else {
+            hours(&estimated)
+        },
+    })
 }
 
 /// The local calendar day a timestamp falls in.
@@ -272,7 +325,9 @@ const TICK_LENGTH_SLACK: f64 = 0.001;
 /// that answer is marked estimated. Anything that lands outside 0..1 is not a
 /// measurement, so it is dropped rather than clamped into looking plausible.
 fn hw_residency(prev: &Sample, cur: &Sample, slept_s: i64) -> Option<(f64, bool)> {
-    if slept_s <= 0 {
+    // Only intel_pmc_core and amd_pmc set the kernel's counters; with neither,
+    // they read 0 whatever the sleep was, which is no measurement.
+    if slept_s <= 0 || cur.max_hw_sleep_us == Some(0) {
         return None;
     }
     let window = slept_s * 1_000_000;
@@ -990,6 +1045,7 @@ pub fn dashboard(store: &Store, days: i64, curve_days: i64) -> rusqlite::Result<
         battery: rows.last().map(battery_from),
         days: aggs,
         curve,
+        hw_sleep: hw_sleep(&sleeps),
         sleeps,
         by_hour,
         by_profile,

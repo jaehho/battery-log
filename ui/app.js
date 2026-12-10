@@ -383,17 +383,7 @@ function renderTiles(d) {
   const known = sleeps.filter((s) => s.watts != null);
   const slept = known.reduce((s, x) => s + x.hours, 0);
   const standbyW = slept > 0 ? known.reduce((s, x) => s + x.drained_wh, 0) / slept : null;
-  const resid = sleeps.filter((s) => s.hw_residency != null);
-  // An estimate puts back every wrap that fits in its suspend, so it cannot
-  // come out low; averaged in, it would hide a suspend that slept shallow
-  // (#14). Only measured suspends count, unless there are none.
-  const residMeasured = resid.filter((s) => !s.hw_residency_estimated);
-  const residUsed = residMeasured.length ? residMeasured : resid;
-  const estH = resid.filter((s) => s.hw_residency_estimated).reduce((s, x) => s + x.hours, 0);
-  // Weighted by how long each suspend lasted: a 16-hour sleep at 7% and a
-  // 20-minute one at 90% do not average to half.
-  const residH = residUsed.reduce((s, x) => s + x.hours, 0);
-  const hwPct = residH ? residUsed.reduce((s, x) => s + x.hw_residency * x.hours, 0) / residH : null;
+  const hw = d.hw_sleep;
   const exact = sleeps.filter((s) => s.exact).length;
   const estDays = d.days.filter((x) => x.estimated).length;
   const withFull = d.days.filter((x) => x.full_wh != null);
@@ -414,12 +404,12 @@ function renderTiles(d) {
       d: standbyW == null ? "no measurable suspend yet"
         : (full ? `${((standbyW * 24) / full * 100).toFixed(0)}% of a charge per day, ` : "")
           + `from ${known.length} of ${sleeps.length} suspends` },
-    { k: "Hardware sleep", v: hwPct != null ? pct(hwPct) : DASH,
-      d: hwPct == null ? "the kernel has not reported one yet"
-        : !residMeasured.length ? `estimated, over ${fmtH(residH)} with lost wraps put back`
-        : `of ${fmtH(residH)} the kernel could account for`
-          + (estH ? `, leaving out ${fmtH(estH)} estimated` : ""),
-      warn: hwPct != null && hwPct < 0.5 },
+    { k: "Hardware sleep", v: hw ? pct(hw.share) : DASH,
+      d: !hw ? "the kernel has not reported one yet"
+        : hw.estimated ? `estimated, over ${fmtH(hw.hours)} with lost wraps put back`
+        : `of ${fmtH(hw.hours)} the kernel could account for`
+          + (hw.estimated_hours_left_out ? `, leaving out ${fmtH(hw.estimated_hours_left_out)} estimated` : ""),
+      warn: !!hw && hw.share < 0.5 },
     { k: "On battery", v: fmtH(hours / Math.max(1, onBattery.length)),
       d: `per day, over ${onBattery.length} days` },
   ];
