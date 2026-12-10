@@ -356,19 +356,42 @@ fn nothing_is_put_back_on_zero_or_on_a_full_count() {
     assert!(!sleeps[0].hw_residency_estimated);
 }
 
-/// The analysis reads the LPIT counter back from the store, so a column left
-/// out of the insert or read from the wrong place silently turns every
-/// residency into an estimate.
+/// amd_pmc hands over all 64 bits, and says so with an unlimited
+/// `max_hw_sleep`: three hours at 30% is 3,240 s, under one wrap, and stays
+/// 30%. intel_pmc_core's limit is its counter's span, and its count of the
+/// same sleep gets its wraps back as before.
 #[test]
-fn the_lpit_counter_survives_the_store() {
+fn only_a_truncating_driver_gets_wraps_back() {
+    let with_limit = |limit: i64| {
+        let mut rows = wrapped_sleep(10_800, 3_240_000_000, None);
+        rows[1].max_hw_sleep_us = Some(limit);
+        rows
+    };
+    let (_d, sleeps, ..) = analyse(&with_limit(i64::MAX));
+    assert_eq!(sleeps[0].hw_residency, Some(0.3));
+    assert!(!sleeps[0].hw_residency_estimated);
+
+    let (_d, sleeps, ..) = analyse(&with_limit(523_986_009_990));
+    assert_eq!(sleeps[0].hw_residency, Some(0.7));
+    assert!(sleeps[0].hw_residency_estimated);
+}
+
+/// The analysis reads the LPIT counter and the driver's limit back from the
+/// store, so a column left out of the insert or read from the wrong place
+/// silently turns every residency into an estimate, or AMD's into one.
+#[test]
+fn the_lpit_counter_and_the_limit_survive_the_store() {
     let store = Store::open_at(std::path::Path::new(":memory:")).unwrap();
-    let rows = wrapped_sleep(10_800, 5_400_000_000 - (1 << 32), Some(5_400));
+    let mut rows = wrapped_sleep(10_800, 5_400_000_000 - (1 << 32), Some(5_400));
+    rows[1].max_hw_sleep_us = Some(i64::MAX);
     for row in &rows {
         store.insert(row, &[]).unwrap();
     }
     let back = store.rows(0, i64::MAX).unwrap();
     let lpit: Vec<_> = back.iter().map(|s| s.lpit_residency_us).collect();
     assert_eq!(lpit, [Some(1_000_000), Some(5_401_000_000)]);
+    let limits: Vec<_> = back.iter().map(|s| s.max_hw_sleep_us).collect();
+    assert_eq!(limits, [None, Some(i64::MAX)]);
 }
 
 /// Putting back every wrap that fits assumes a deep sleep. Three hours at

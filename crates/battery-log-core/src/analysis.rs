@@ -246,6 +246,10 @@ fn drained_wh(prev: &Sample, cur: &Sample) -> Option<f64> {
 /// v7.3), so `last_hw_sleep` and the `total_hw_sleep` built from it wrap (#13).
 const HW_SLEEP_WRAP_US: i64 = 1 << 32;
 
+/// `max_hw_sleep` as amd_pmc reports it (U64_MAX, saturated into the
+/// column): a driver with no limit, which hands over all 64 bits.
+const UNLIMITED_HW_SLEEP_US: i64 = i64::MAX;
+
 /// What two clocks that time one suspend can differ by from rounding.
 const CLOCK_SLACK_US: i64 = 2_000_000;
 
@@ -294,8 +298,12 @@ fn hw_residency(prev: &Sample, cur: &Sample, slept_s: i64) -> Option<(f64, bool)
     });
     // 0 is the driver's own answer for a chip that never reached deep sleep,
     // and a value past one wrap did not come through the cast: amd_pmc
-    // reports all 64 bits.
-    let may_have_wrapped = reported > 0 && reported < HW_SLEEP_WRAP_US;
+    // reports all 64 bits, which its unlimited `max_hw_sleep` says even for a
+    // short count. A row from before the daemon read that limit is taken to
+    // come from intel_pmc_core, the only other driver that reports.
+    let may_have_wrapped = reported > 0
+        && reported < HW_SLEEP_WRAP_US
+        && cur.max_hw_sleep_us != Some(UNLIMITED_HW_SLEEP_US);
     let (wraps, estimated) = match lost_wraps {
         Some(wraps) => (wraps, false),
         None if may_have_wrapped => {

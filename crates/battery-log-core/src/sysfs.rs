@@ -23,6 +23,12 @@ fn read_i64(path: impl AsRef<Path>) -> Option<i64> {
     read(path)?.parse().ok()
 }
 
+/// A u64 counter, with values past `i64::MAX` kept as `i64::MAX`.
+fn read_u64_saturating(path: impl AsRef<Path>) -> Option<i64> {
+    let value: u64 = read(path)?.parse().ok()?;
+    Some(i64::try_from(value).unwrap_or(i64::MAX))
+}
+
 fn read_f64(path: impl AsRef<Path>) -> Option<f64> {
     read(path)?.parse().ok()
 }
@@ -457,6 +463,7 @@ impl Reader {
             lpit_residency_us: read_i64(
                 "/sys/devices/system/cpu/cpuidle/low_power_idle_system_residency_us",
             ),
+            max_hw_sleep_us: read_u64_saturating("/sys/power/suspend_stats/max_hw_sleep"),
         })
     }
 }
