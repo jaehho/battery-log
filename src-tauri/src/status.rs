@@ -84,7 +84,6 @@ pub fn print() -> Result<(), Box<dyn std::error::Error>> {
     if !measured.is_empty() {
         let slept: f64 = measured.iter().map(|s| s.hours).sum();
         let lost: f64 = measured.iter().flat_map(|s| s.drained_wh).sum();
-        let residency: Vec<f64> = sleeps.iter().filter_map(|s| s.hw_residency).collect();
         let mut line = format!(
             "standby  {:.2} W asleep ({} over {} of {} sleeps)",
             lost / slept.max(0.001),
@@ -92,11 +91,8 @@ pub fn print() -> Result<(), Box<dyn std::error::Error>> {
             measured.len(),
             sleeps.len()
         );
-        if !residency.is_empty() {
-            line.push_str(&format!(
-                ", {:.0}% in hardware sleep",
-                100.0 * residency.iter().sum::<f64>() / residency.len() as f64
-            ));
+        if let Some(residency) = hw_sleep_share(&sleeps) {
+            line.push_str(&residency);
         }
         println!("{line}");
     }
@@ -108,4 +104,82 @@ pub fn print() -> Result<(), Box<dyn std::error::Error>> {
         d.log.bytes as f64 / 1e6
     );
     Ok(())
+}
+
+/// ", N% in hardware sleep", weighted by hours as the window's tile is, and
+/// from measured suspends only: an estimate puts back every wrap that fits in
+/// its suspend, so it cannot come out low and would hide a shallow sleep
+/// (#14). With nothing measured, the estimate, marked as one.
+fn hw_sleep_share(sleeps: &[&analysis::Sleep]) -> Option<String> {
+    let (measured, estimated): (Vec<&analysis::Sleep>, Vec<&analysis::Sleep>) = sleeps
+        .iter()
+        .copied()
+        .filter(|s| s.hw_residency.is_some())
+        .partition(|s| !s.hw_residency_estimated);
+    let used = if measured.is_empty() {
+        &estimated
+    } else {
+        &measured
+    };
+    let hours: f64 = used.iter().map(|s| s.hours).sum();
+    if hours <= 0.0 {
+        return None;
+    }
+    let share = used
+        .iter()
+        .flat_map(|s| s.hw_residency.map(|r| r * s.hours))
+        .sum::<f64>()
+        / hours;
+    let note = match (measured.is_empty(), estimated.is_empty()) {
+        (true, _) => " (estimated)".to_string(),
+        (false, false) => format!(
+            " ({} estimated left out)",
+            hm(estimated.iter().map(|s| s.hours).sum())
+        ),
+        (false, true) => String::new(),
+    };
+    Some(format!(", {:.0}% in hardware sleep{note}", 100.0 * share))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sleep(hours: f64, residency: f64, estimated: bool) -> analysis::Sleep {
+        analysis::Sleep {
+            start: 0,
+            end: (hours * 3600.0) as i64,
+            hours,
+            drained_wh: Some(0.1),
+            watts: Some(0.1 / hours),
+            cap_from: Some(80),
+            cap_to: Some(79),
+            hw_residency: Some(residency),
+            hw_residency_estimated: estimated,
+            on_ac: false,
+            powered_off: false,
+            exact: true,
+        }
+    }
+
+    /// An estimate cannot read low, so a shallow sleep among long estimated
+    /// ones would vanish from the average if they were mixed (#14).
+    #[test]
+    fn hardware_sleep_leaves_out_estimates_and_weighs_by_hours() {
+        let shallow = sleep(2.0, 0.3, false);
+        let short = sleep(0.5, 0.9, false);
+        let long = sleep(10.0, 1.0, true);
+        assert_eq!(
+            hw_sleep_share(&[&shallow, &short, &long]).as_deref(),
+            Some(", 42% in hardware sleep (10h00m estimated left out)")
+        );
+        assert_eq!(
+            hw_sleep_share(&[&long]).as_deref(),
+            Some(", 100% in hardware sleep (estimated)")
+        );
+        assert_eq!(
+            hw_sleep_share(&[&shallow]).as_deref(),
+            Some(", 30% in hardware sleep")
+        );
+    }
 }
