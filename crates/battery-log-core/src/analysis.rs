@@ -157,8 +157,9 @@ pub struct HwSleep {
     pub estimated_hours_left_out: f64,
 }
 
-/// Suspends shorter than this (three minutes) are left out of the summary
-/// figures: their few seconds of rounding would weigh as much as their length.
+/// Suspends shorter than this (three minutes) are left out of the
+/// hardware-sleep figure: their few seconds of rounding would weigh as much as
+/// their length.
 pub const SUMMARY_MIN_SLEEP_H: f64 = 0.05;
 
 /// The hardware-sleep share over measured suspends only: an estimate puts back
