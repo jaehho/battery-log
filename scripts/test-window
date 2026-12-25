@@ -1,0 +1,114 @@
+#!/usr/bin/env node
+// What the window shows for given numbers: ui/app.js itself, booted against a
+// stand-in page and made-up replies to its Tauri calls. A number in the wrong
+// unit is a wrong claim that nothing else fails on (#16).
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const test = require("node:test");
+const vm = require("node:vm");
+
+const APP = path.join(__dirname, "../ui/app.js");
+
+const DASHBOARD = {
+  generated: 1773230400, range_days: 30, battery: null, days: [], curve: {}, sleeps: [],
+  hw_sleep: null, by_hour: [], by_profile: [], by_display: [], by_backlight: [], by_cpu: [],
+  top_procs: [], log: { samples: 1, since: "2026-03-11", bytes: 0, seeded: 0 },
+};
+
+/// The window after its first load on `hash`'s tab, with `replies` as what each
+/// command returns.
+async function openWindow(replies, hash = "#sleep") {
+  const nodes = {};
+  const node = () => ({
+    dataset: {}, style: { setProperty() {} }, addEventListener() {}, setAttribute() {},
+  });
+  let booted;
+  const ready = new Promise((resolve) => { booted = resolve; });
+  const invoke = async (command, args) => {
+    if (command === "day_procs" && args.date === undefined) {
+      throw new Error("invalid args `date` for command `day_procs`");  // as Tauri does
+    }
+    return replies[command] ?? null;
+  };
+  const page = {
+    console,
+    document: {
+      documentElement: node(),
+      getElementById: (id) => (nodes[id] ??= node()),
+      querySelectorAll: () => [],
+    },
+    getComputedStyle: () => ({ getPropertyValue: () => "" }),
+    ResizeObserver: class { observe() {} },
+    location: { hash },
+    history: { replaceState() {} },
+    addEventListener() {},
+    setInterval: booted,  // boot() starts its polling last
+    __TAURI__: {
+      core: { invoke },
+      window: { getCurrentWindow: () => ({}) },
+    },
+  };
+  page.window = page;
+  vm.createContext(page);
+  vm.runInContext(fs.readFileSync(APP, "utf8"), page);
+  await ready;
+  return { nodes, run: (code) => vm.runInContext(code, page) };
+}
+
+test("a brushed stretch shows CPU use as the percentage it is", async () => {
+  const { nodes, run } = await openWindow({
+    dashboard: DASHBOARD,
+    stretch: {
+      start: 0, end: 3600, battery_h: 1, drained_wh: 12, avg_w: 12, ac_h: 0, asleep_h: 0,
+      off_h: 0, unaccounted_h: 0, backlight: 80, cpu_busy: 12.3, profiles: [], top_procs: [],
+    },
+  });
+  await run(`state.day = "2026-03-11";
+             state.stretch = { day: state.day, from: 0, to: 60 };
+             renderStretch()`);
+  assert.match(nodes.stretchFacts.innerHTML, /cpu busy<\/span><span class="v">12%</);
+});
+
+test("an old last sample is named with its age, and is not the header's reading", async () => {
+  const reading = (capacity) => ({ capacity, status: "Discharging" });
+  const opened = async (last) => {
+    const { nodes } = await openWindow({
+      dashboard: { ...DASHBOARD, battery: reading(81), last_sample: last },
+      live: reading(23),
+    });
+    return { footer: nodes.footer.innerHTML, header: nodes.live.innerHTML };
+  };
+  const sample = { ts: 0, age_s: 40, stale: false, presleep: false };
+  const day = 86400;
+
+  const fresh = await opened(sample);
+  assert.doesNotMatch(fresh.footer, /nothing recorded/);
+  assert.match(fresh.header, /81%/);
+
+  const old = await opened({ ...sample, age_s: day, stale: true });
+  assert.match(old.footer, /nothing recorded for 24h00m; everything but the header is from before that</);
+  assert.match(old.header, /23%/);
+
+  // The next sample is due on waking, so a suspend is no reason for the silence.
+  const slept = await opened({ ...sample, age_s: day / 3, stale: true, presleep: true });
+  assert.match(slept.footer, /8h00m; everything but the header is from before that \(the last sample was taken/);
+});
+
+test("the Day tab opens on a log that ended before its days, and on an empty one", async () => {
+  const opened = async (last) => {
+    const { nodes } = await openWindow({
+      dashboard: { ...DASHBOARD, last_sample: last },
+      live: { capacity: 23, status: "Discharging" },
+    }, "");
+    assert.match(nodes.live.innerHTML, /23%/);
+    return { day: nodes.dayLabel.textContent, footer: nodes.footer.innerHTML };
+  };
+  const ended = await opened({ ts: 0, age_s: 15 * 86400, stale: true, presleep: false });
+  assert.equal(ended.day, "No samples in the last 14 days");
+  assert.match(ended.footer, /nothing recorded for 360h00m/);
+
+  const empty = await opened(null);
+  assert.equal(empty.day, "No samples yet");
+  assert.match(empty.footer, /updated/);
+});

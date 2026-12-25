@@ -3,7 +3,8 @@
 //! fixtures pin the rules that were got wrong at least once.
 
 use battery_log_core::analysis::{
-    analyse, day_start, hw_sleep, local_day, stretch_from_rows, window_summary, HwSleep, Sleep,
+    analyse, dashboard_at, day_start, hw_sleep, local_day, stretch_from_rows, window_summary,
+    HwSleep, Sleep,
 };
 use battery_log_core::model::Sample;
 use battery_log_core::store::Store;
@@ -78,6 +79,52 @@ fn measures_the_obvious_discharge() {
     assert!((d.avg_w.unwrap() - 12.0).abs() < 0.1, "avg = {:?}", d.avg_w);
     assert!(sleeps.is_empty());
     assert_eq!(profiles[0].label, "balanced");
+}
+
+/// Three samples in the time a slow gauge takes to move once: every other
+/// number says "over X on battery", so the still time has to be in all of them
+/// or 12 W reads as 36 W by hour and by band (#17). A tick upwards is no drain
+/// either, and takes its time with it.
+#[test]
+fn a_band_averages_the_same_time_as_its_day() {
+    let mut rows = Vec::new();
+    for i in 0..=180 {
+        let mut s = sample(
+            local_noon() + i * 20,
+            "Discharging",
+            60.0 - 0.2 * (i / 3) as f64,
+        );
+        s.cpu_busy = Some(if i % 3 == 0 { 10.0 } else { 7.0 });
+        rows.push(s);
+    }
+    rows[100].energy_uwh = rows[100].energy_uwh.map(|e| e + 100_000);
+    let (days, _sleeps, by_hour, by_profile, by_display, by_backlight, by_cpu) = analyse(&rows);
+    let day = &days[0];
+    assert!((day.battery_h - 1.0).abs() < 0.01, "{} h", day.battery_h);
+    assert!((day.avg_w.unwrap() - 12.1).abs() < 0.05, "{:?}", day.avg_w);
+    for bands in [&by_hour, &by_profile, &by_display, &by_backlight, &by_cpu] {
+        let band = bands.iter().find(|b| b.avg_w.is_some()).unwrap();
+        assert_eq!(
+            (band.hours, band.wh, band.avg_w),
+            (day.battery_h, day.drained_wh, day.avg_w),
+            "band {}",
+            band.label
+        );
+    }
+    assert_eq!(day.cpu_busy, Some(8.0));
+}
+
+/// Six minutes in which the gauge never moved are time on battery, but not
+/// time at 0 W.
+#[test]
+fn no_measured_drain_is_not_zero_watts() {
+    let still = |minute: i64| sample(local_noon() + minute * 60, "Discharging", 60.0);
+    let rows: Vec<Sample> = (0..=6).map(still).collect();
+    let (days, _sleeps, _by_hour, by_profile, ..) = analyse(&rows);
+    let stretch = stretch_from_rows(&rows, rows[0].ts, rows[6].ts);
+    assert_eq!((by_profile[0].hours, by_profile[0].avg_w), (0.1, None));
+    assert_eq!((days[0].battery_h, days[0].avg_w), (0.1, None));
+    assert_eq!((stretch.battery_h, stretch.avg_w), (0.1, None));
 }
 
 /// A measured suspend is standby, not time on battery, and its hardware-sleep
@@ -678,4 +725,90 @@ fn hardware_sleep_leaves_out_estimates_and_weighs_by_hours() {
     let blip = sleep_at(0.02, 0.0, false);
     assert_eq!(hw_sleep(&[blip]), None);
     assert_eq!(hw_sleep(&[shallow]).map(|h| h.share), Some(0.3));
+}
+
+/// With the sampler stopped, the last row's charge and watts read as current
+/// unless the dashboard says how old they are, also when the log ends before
+/// the range it was asked for (#18).
+#[test]
+fn the_dashboard_says_how_old_the_last_sample_is() {
+    let now = local_noon();
+    let day = 86_400;
+    let last_sample = |age_s: i64, kind: &str| {
+        let store = Store::open_at(std::path::Path::new(":memory:")).unwrap();
+        let mut row = sample(now - age_s, "Discharging", 40.0);
+        row.kind = kind.into();
+        store.insert(&row, &[]).unwrap();
+        let last = dashboard_at(&store, now, 8, 1)
+            .unwrap()
+            .last_sample
+            .unwrap();
+        assert_eq!((last.ts, last.age_s), (row.ts, age_s));
+        (last.stale, last.presleep)
+    };
+    assert_eq!(last_sample(0, "tick"), (false, false));
+    assert_eq!(last_sample(60, "tick"), (false, false));
+    assert_eq!(last_sample(day, "tick"), (true, false));
+    assert_eq!(last_sample(10 * day, "tick"), (true, false));
+    assert_eq!(last_sample(8 * 3600, "presleep"), (true, true));
+
+    let empty = Store::open_at(std::path::Path::new(":memory:")).unwrap();
+    assert_eq!(dashboard_at(&empty, now, 8, 1).unwrap().last_sample, None);
+}
+
+/// A row written while the clock ran ahead stays the newest until its time
+/// comes. Taken as the last sample, it hides a stopped sampler for as long,
+/// and gives its charge as the present one (#18).
+#[test]
+fn a_row_from_the_future_is_not_the_last_sample() {
+    let now = local_noon();
+    let store = Store::open_at(std::path::Path::new(":memory:")).unwrap();
+    let past = sample(now - 86_400, "Discharging", 40.0);
+    for row in [&past, &sample(now + 7200, "Discharging", 60.0)] {
+        store.insert(row, &[]).unwrap();
+    }
+    let d = dashboard_at(&store, now, 8, 1).unwrap();
+    let last = d.last_sample.unwrap();
+    assert_eq!((last.ts, last.stale), (past.ts, true));
+    assert_eq!(d.battery.unwrap().capacity, past.capacity);
+    assert_eq!(d.days.len(), 1);
+}
+
+/// "Last 7 days" is seven dates, not 168 hours over eight of them, in the
+/// window as in `battery-log status` (#19). The suspend the first of them
+/// starts in began the evening before, and its hours after midnight count.
+#[test]
+fn a_range_of_days_is_that_many_dates() {
+    let store = Store::open_at(std::path::Path::new(":memory:")).unwrap();
+    let at = |date: i64, hour: i64| day_start(&format!("2026-03-{date:02}")) + hour * 3600;
+    let mut rows = Vec::new();
+    // Half an hour at 12 W from noon on each of eight dates: 6 Wh.
+    for date in 4..=11 {
+        for minute in 0..=30 {
+            let energy = 60.0 - 0.2 * minute as f64;
+            let mut s = sample(at(date, 12) + minute * 60, "Discharging", energy);
+            if minute == 0 {
+                s.kind = "start".into();
+            }
+            rows.push(s);
+        }
+    }
+    let mut asleep = sample(at(4, 22), "Discharging", 54.0);
+    asleep.kind = "presleep".into();
+    let mut awake = sample(at(5, 7), "Discharging", 53.0);
+    awake.kind = "resume".into();
+    awake.slept_s = Some(awake.ts - asleep.ts);
+    rows.extend([asleep, awake]);
+    for row in &rows {
+        store.insert(row, &[]).unwrap();
+    }
+
+    let d = dashboard_at(&store, at(11, 15), 7, 14).unwrap();
+    let dates: Vec<&str> = d.days.iter().map(|x| &*x.date).collect();
+    assert_eq!((dates.len(), dates[0]), (7, "2026-03-05"));
+    assert_eq!(d.curve.keys().collect::<Vec<_>>(), dates);
+    let used: f64 = d.days.iter().map(|x| x.drained_wh).sum();
+    assert!((used - 42.0).abs() < 0.05, "{used} Wh");
+    assert_eq!(d.days[0].asleep_h, 7.0);
+    assert_eq!(d.sleeps.len(), 1);
 }

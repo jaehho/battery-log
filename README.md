@@ -43,10 +43,7 @@ battery-log dump       the same numbers as JSON
 battery-logd           the sampler and battery warnings (what the user service runs)
 ```
 
-In the window: `1`–`4` switch tabs, `r` reloads, the range selector at the top
-right sets how far back the aggregates go. Dragging across the draw chart
-explains that stretch — its cost, brightness, profile, and the processes that
-burned CPU inside exactly those minutes.
+In the window: `1`–`4` switch tabs, `r` reloads, the range selector at the top right sets how far back the aggregates go, in calendar dates with today as the last. Dragging across the draw chart explains that stretch — its cost, brightness, profile, and the processes that burned CPU inside exactly those minutes.
 
 ## What it records
 
@@ -105,10 +102,12 @@ learn, each pinned by a test in `crates/battery-log-core/tests/analysis.rs`:
   recalibration invents watt-hours. Where the ruler moves, the state of charge
   is differenced instead. Over one 16-hour suspend that is the difference
   between "0.00 W" and the real 0.11 W.
+- **A gauge that stands still is not time off battery.** The sampler can be faster than `energy_now` moves. An interval with no drain in it still counts as time on battery, for the day, the brushed stretch and every band alike; leaving it out would read a gauge with one step a minute as three times the draw. Where no drain shows at all, the average is a dash, not 0 W.
 - **A sleep on the charger has no standby number.** Neither does one the pack
   came out of fuller than it went in. Both used to report 0.00 W, which is the
   most flattering possible lie.
 - **The kernel's hardware-sleep count wraps every 71.6 minutes.** `intel_pmc_core` truncates it to 32 bits of microseconds, so an 11-hour suspend at 99.9% read as 5% (#13). The daemon also records ACPI LPIT's counter of the same sleep, which is not cut that way, and its delta says how many wraps a suspend lost. Suspends without that counter get back as many wraps as fit in them, which is right for a deep sleep and overstates a shallow one, so the window hatches those as estimates. A reading of 0 (no deep sleep at all) gets none, and neither does a reading from a driver that does not truncate, such as `amd_pmc`: the daemon records the kernel's `max_hw_sleep` with each sample, which is unlimited there, and in older rows a reading past 2^32 µs gives such a driver away. A `max_hw_sleep` of 0 means no driver reports at all, and such suspends show no residency rather than 0%. Since an estimate cannot come out low, the window's Hardware sleep figure and `battery-log status` average measured suspends only, weighted by hours, and say how many estimated hours they leave out. Until 2026-10-08 the running `total_hw_sleep` and the per-suspend `last_hw_sleep` disagreed, the latter reading 698 s for suspends of one to sixteen hours; where they disagree, or a reading claims more hardware sleep than there was sleep, no residency is shown.
+- **An old last sample is not the present.** Past five minutes without a row, the window's footer and `battery-log status` say for how long nothing was recorded, and whether the last sample was taken as the machine went to sleep. That is no excuse for the silence: the next one is due the moment it wakes.
 - **A suspend across midnight belongs to both days.** Charging all of it to the
   first is how one day in the log came back thirty-two hours long.
 - **A hole is not a suspend.** A measured one has to exceed a minute; an
@@ -135,6 +134,6 @@ scripts/                   the live wrapper `make install` lays down, and the ch
 packaging/                 AUR recipe, user service, launcher entry
 ```
 
-`make test` covers the interval walk, which is where every number comes from and whose failure mode is a plausible-looking wrong chart, under every time zone in `zone1970.tab` (`scripts/test-zones`), since a fixture can pass in one zone and fail where it sits near midnight — plus the install wrapper, whose failure mode is silently running nothing, and the window's calls, whose failure mode is a key Tauri never reads (`scripts/test-invoke-keys`).
+`make test` covers the interval walk, which is where every number comes from and whose failure mode is a plausible-looking wrong chart, under every time zone in `zone1970.tab` (`scripts/test-zones`), since a fixture can pass in one zone and fail where it sits near midnight — plus the install wrapper, whose failure mode is silently running nothing, and the window's calls, whose failure mode is a key Tauri never reads (`scripts/test-invoke-keys`), and what the window shows for given numbers (`scripts/test-window`, which needs `node`).
 
 `make lint` runs clippy with warnings as errors, then `cargo fmt --check`. `make help` lists every target.

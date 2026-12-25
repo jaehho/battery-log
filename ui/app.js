@@ -20,6 +20,9 @@ const state = {
 
 // ── plumbing ────────────────────────────────────────────────────────────────
 
+// How many days the Day tab can step back through.
+const CURVE_DAYS = 14;
+
 const $ = (id) => document.getElementById(id);
 const NS = "http://www.w3.org/2000/svg";
 const css = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
@@ -459,9 +462,19 @@ async function renderDay(d) {
   // A selection belongs to the day it was brushed on.
   if (state.stretch && state.stretch.day !== state.day) state.stretch = null;
   const at = days.indexOf(state.day);
-  $("dayLabel").textContent = longDate(state.day);
   $("dayPrev").disabled = at <= 0;
   $("dayNext").disabled = at >= days.length - 1;
+  for (const card of document.querySelectorAll('[data-panel="day"] .card:not(#stretchCard)')) {
+    card.hidden = !state.day;
+  }
+  if (!state.day) {
+    $("dayLabel").textContent = d.last_sample
+      ? `No samples in the last ${Math.min(CURVE_DAYS, d.range_days)} days` : "No samples yet";
+    $("dayNote").textContent = "";
+    await renderStretch();
+    return;
+  }
+  $("dayLabel").textContent = longDate(state.day);
 
   const c = d.curve[state.day];
   const rec = d.days.find((x) => x.date === state.day) || {};
@@ -549,7 +562,7 @@ async function renderStretch() {
 
   const facts = [
     ["backlight", s.backlight != null ? `${Math.round(s.backlight)}%` : NONE],
-    ["cpu busy", s.cpu_busy != null ? pct(s.cpu_busy) : NONE],
+    ["cpu busy", s.cpu_busy != null ? `${Math.round(s.cpu_busy)}%` : NONE],
     ["power profile", s.profiles.length
       ? s.profiles.map((p) => `${p.label} · ${fmtH(p.hours)}`).join("<br>") : NONE],
   ];
@@ -731,6 +744,15 @@ function renderUsage(d) {
   });
 }
 
+// The charts end where the log does, which on their own they do not say.
+function silenceNote(last) {
+  if (!last?.stale) return "";
+  return `<span class="stale">nothing recorded for ${fmtH(last.age_s / 3600)};`
+    + ` everything but the header is from before that`
+    + (last.presleep ? " (the last sample was taken as the machine went to sleep)" : "")
+    + `</span>`;
+}
+
 // ── shell ───────────────────────────────────────────────────────────────────
 
 async function render() {
@@ -748,12 +770,13 @@ async function render() {
     + `</span>`
     + (unacc > 0.5 ? `<span>${fmtH(unacc)} unaccounted for</span>` : "")
     + `<span class="grow"></span>`
+    + silenceNote(d.last_sample)
     + `<span>${(d.log.bytes / 1e6).toFixed(1)} MB</span>`
     + `<span>updated ${new Date(d.generated * 1000).toLocaleTimeString()}</span>`;
 }
 
 async function reload() {
-  state.data = await call("dashboard", { days: state.days, curveDays: 14 });
+  state.data = await call("dashboard", { days: state.days, curveDays: CURVE_DAYS });
   await render();
 }
 
@@ -821,7 +844,9 @@ async function boot() {
   if (["day", "history", "sleep", "usage"].includes(wanted)) state.tab = wanted;
   showTab(state.tab);
   await reload();
-  renderLive(state.data?.battery);
+  // The header is the present, which an old last sample is not.
+  const last = state.data?.last_sample;
+  renderLive(last && !last.stale ? state.data.battery : await call("live"));
   setInterval(async () => renderLive(await call("live")), 5000);
   setInterval(reload, 60000);
 }

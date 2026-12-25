@@ -11,7 +11,8 @@ use std::collections::BTreeMap;
 use chrono::{Local, NaiveDate, NaiveDateTime, Offset, TimeDelta, TimeZone, Timelike};
 use serde::Serialize;
 
-use crate::model::{ProcDelta, Sample};
+use crate::daemon::ON_AC_S;
+use crate::model::{Kind, ProcDelta, Sample};
 use crate::store::Store;
 
 /// Where the daemon measured the suspend directly, anything over a minute is a
@@ -22,6 +23,9 @@ const MEASURED_SLEEP_S: i64 = 60;
 /// sample as a suspend. Guessing on those is what produced 20 W "standby".
 const INFERRED_GAP_S: i64 = 600;
 const MINUTES_PER_DAY: f64 = 1440.0;
+/// A last sample older than this is no longer the present: the sampler has
+/// missed several in a row, even at its slowest.
+const STALE_AFTER_S: i64 = 5 * ON_AC_S as i64;
 
 #[derive(Debug, Default, Clone, Serialize)]
 pub struct DayAgg {
@@ -125,11 +129,38 @@ pub struct LogInfo {
     pub seeded: i64,
 }
 
+/// The newest row of the log that is not in the future, however old it is.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LastSample {
+    pub ts: i64,
+    pub age_s: i64,
+    /// Too old for its readings to be shown as the current ones.
+    pub stale: bool,
+    /// Taken as the machine went to sleep. The next one is written at once on
+    /// resume, so this explains an old row for a few seconds at most: past
+    /// that the sampler has stopped, whatever the suspend.
+    pub presleep: bool,
+}
+
+impl LastSample {
+    fn at(row: &Sample, now: i64) -> LastSample {
+        let age_s = now - row.ts;
+        LastSample {
+            ts: row.ts,
+            age_s,
+            stale: age_s > STALE_AFTER_S,
+            presleep: row.kind == Kind::PreSleep.as_str(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Dashboard {
     pub generated: i64,
     pub range_days: i64,
+    /// What `last_sample` read, which can be older than the range.
     pub battery: Option<BatteryNow>,
+    pub last_sample: Option<LastSample>,
     pub days: Vec<DayAgg>,
     pub curve: BTreeMap<String, Curve>,
     pub sleeps: Vec<Sleep>,
@@ -262,6 +293,14 @@ fn parse_day(date: &str) -> Option<NaiveDate> {
 
 pub fn day_start(date: &str) -> i64 {
     day_bounds(date).0
+}
+
+/// The first instant of the last `count` calendar dates, the one `now` falls on
+/// being one of them.
+fn start_of_last_dates(now: i64, count: i64) -> i64 {
+    parse_day(&day_of(now)).map_or(now, |today| {
+        day_start(&(today - TimeDelta::days(count - 1)).to_string())
+    })
 }
 
 /// The first instant of a local day and of the day after it.
@@ -413,11 +452,7 @@ impl Accum {
     fn bucket(&self, label: &str) -> Bucket {
         Bucket {
             label: label.to_string(),
-            avg_w: if self.hours > 0.02 {
-                Some(round2(self.wh / self.hours))
-            } else {
-                None
-            },
+            avg_w: average_w(self.wh, self.hours, 0.02),
             hours: round2(self.hours),
             wh: round2(self.wh),
         }
@@ -426,6 +461,13 @@ impl Accum {
 
 fn round2(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
+}
+
+/// Average draw over the time on battery, for a day, a band or a stretch.
+/// `None` under `min_hours`, and where the gauge showed no drain in all that
+/// time: a running machine draws something, so 0 W is not what it drew.
+fn average_w(wh: f64, hours: f64, min_hours: f64) -> Option<f64> {
+    (wh > 0.0 && hours > min_hours).then(|| round2(wh / hours))
 }
 
 fn buckets_by_hours(m: BTreeMap<String, Accum>) -> Vec<Bucket> {
@@ -660,49 +702,51 @@ pub fn analyse(rows: &[Sample]) -> Analysis {
 
         d.awake_h += hours;
         if prev.status == "Discharging" {
+            // The gauge can stand still or tick up from one sample to the next.
+            // That is no drain, but the time counts, here and in every band, or
+            // a gauge slower than the sampler would read as a high draw.
+            let used = drained.max(0.0);
             d.battery_h += hours;
-            if drained > 0.0 {
-                d.drained_wh += drained;
-                let hour = Local
-                    .timestamp_opt(prev.ts, 0)
-                    .single()
-                    .map(|t| t.hour())
-                    .unwrap_or(0);
-                by_hour.entry(hour).or_default().add(drained, hours);
-                if !prev.profile.is_empty() {
-                    by_profile
-                        .entry(prev.profile.clone())
-                        .or_default()
-                        .add(drained, hours);
-                }
-                if prev.elapsed_s.is_some() {
-                    // Context columns only exist on rows this daemon wrote.
-                    by_display
-                        .entry(display_label(prev.displays_on, prev.external_displays))
-                        .or_default()
-                        .add(drained, hours);
-                    if let Some(b) = prev.backlight {
-                        by_backlight
-                            .entry(backlight_label(b).to_string())
-                            .or_default()
-                            .add(drained, hours);
-                    }
-                    if let Some(c) = cur.cpu_busy {
-                        by_cpu
-                            .entry(cpu_label(c).to_string())
-                            .or_default()
-                            .add(drained, hours);
-                    }
-                }
-                let ctx = day_ctx.entry(date.clone()).or_insert((0.0, 0.0, 0.0, 0.0));
+            d.drained_wh += used;
+            let hour = Local
+                .timestamp_opt(prev.ts, 0)
+                .single()
+                .map(|t| t.hour())
+                .unwrap_or(0);
+            by_hour.entry(hour).or_default().add(used, hours);
+            if !prev.profile.is_empty() {
+                by_profile
+                    .entry(prev.profile.clone())
+                    .or_default()
+                    .add(used, hours);
+            }
+            if prev.elapsed_s.is_some() {
+                // Context columns only exist on rows this daemon wrote.
+                by_display
+                    .entry(display_label(prev.displays_on, prev.external_displays))
+                    .or_default()
+                    .add(used, hours);
                 if let Some(b) = prev.backlight {
-                    ctx.0 += b * hours;
-                    ctx.1 += hours;
+                    by_backlight
+                        .entry(backlight_label(b).to_string())
+                        .or_default()
+                        .add(used, hours);
                 }
                 if let Some(c) = cur.cpu_busy {
-                    ctx.2 += c * hours;
-                    ctx.3 += hours;
+                    by_cpu
+                        .entry(cpu_label(c).to_string())
+                        .or_default()
+                        .add(used, hours);
                 }
+            }
+            let ctx = day_ctx.entry(date.clone()).or_insert((0.0, 0.0, 0.0, 0.0));
+            if let Some(b) = prev.backlight {
+                ctx.0 += b * hours;
+                ctx.1 += hours;
+            }
+            if let Some(c) = cur.cpu_busy {
+                ctx.2 += c * hours;
+                ctx.3 += hours;
             }
         } else if (prev.status == "Charging" || prev.status == "Full") && drained < 0.0 {
             d.charged_wh += -drained;
@@ -711,11 +755,7 @@ pub fn analyse(rows: &[Sample]) -> Analysis {
 
     let mut out: Vec<DayAgg> = days.into_values().collect();
     for d in out.iter_mut() {
-        d.avg_w = if d.battery_h > 0.05 {
-            Some(round2(d.drained_wh / d.battery_h))
-        } else {
-            None
-        };
+        d.avg_w = average_w(d.drained_wh, d.battery_h, 0.05);
         d.standby_w = if d.standby_h > 0.2 {
             Some(round2(d.standby_wh / d.standby_h))
         } else {
@@ -956,11 +996,7 @@ pub fn stretch_from_rows(rows: &[Sample], start: i64, end: i64) -> Stretch {
         }
     }
 
-    s.avg_w = if s.battery_h > 0.02 {
-        Some(round2(s.drained_wh / s.battery_h))
-    } else {
-        None
-    };
+    s.avg_w = average_w(s.drained_wh, s.battery_h, 0.02);
     if bl_h > 0.0 {
         s.backlight = Some(round2(bl_w / bl_h));
     }
@@ -1018,14 +1054,36 @@ pub fn window_summary(
     Ok(st)
 }
 
-/// Everything the window shows, in one call.
+/// Everything the window shows, in one call, over the last `days` calendar
+/// dates, today being one of them. The curves cover the last `curve_days` of
+/// those.
 pub fn dashboard(store: &Store, days: i64, curve_days: i64) -> rusqlite::Result<Dashboard> {
-    let now = crate::sysfs::now_unix();
-    let since = now - days * 86_400;
-    let rows = store.rows(since, i64::MAX)?;
-    let (aggs, sleeps, by_hour, by_profile, by_display, by_backlight, by_cpu) = analyse(&rows);
+    dashboard_at(store, crate::sysfs::now_unix(), days, curve_days)
+}
 
-    let curve_since = now - curve_days.min(days) * 86_400;
+/// [`dashboard`] as it reads at `now`.
+pub fn dashboard_at(
+    store: &Store,
+    now: i64,
+    days: i64,
+    curve_days: i64,
+) -> rusqlite::Result<Dashboard> {
+    let since = start_of_last_dates(now, days);
+    // A clock that ran ahead leaves rows in the future. They are not the
+    // present, and would hide that nothing has been written since.
+    let until = now + 1;
+    let mut rows = store.rows(since, until)?;
+    let last = store.row_before(until)?;
+    // The first date usually starts inside a suspend, and the row before it is
+    // where that suspend began.
+    if let Some(before) = store.row_before(since)? {
+        rows.insert(0, before);
+    }
+    let (mut aggs, sleeps, by_hour, by_profile, by_display, by_backlight, by_cpu) = analyse(&rows);
+    let first_date = day_of(since);
+    aggs.retain(|d| d.date >= first_date);
+
+    let curve_since = start_of_last_dates(now, curve_days.min(days));
     let recent: Vec<Sample> = rows
         .iter()
         .filter(|r| r.ts >= curve_since)
@@ -1043,7 +1101,8 @@ pub fn dashboard(store: &Store, days: i64, curve_days: i64) -> rusqlite::Result<
     Ok(Dashboard {
         generated: now,
         range_days: days,
-        battery: rows.last().map(battery_from),
+        battery: last.as_ref().map(battery_from),
+        last_sample: last.as_ref().map(|row| LastSample::at(row, now)),
         days: aggs,
         curve,
         hw_sleep: hw_sleep(&sleeps),
@@ -1053,7 +1112,7 @@ pub fn dashboard(store: &Store, days: i64, curve_days: i64) -> rusqlite::Result<
         by_display,
         by_backlight,
         by_cpu,
-        top_procs: store.top_procs_on_battery(since, i64::MAX, 12)?,
+        top_procs: store.top_procs_on_battery(since, until, 12)?,
         log: LogInfo {
             samples,
             since: first.map(day_of),
