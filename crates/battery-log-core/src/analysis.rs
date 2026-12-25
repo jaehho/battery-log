@@ -438,6 +438,18 @@ fn per_day(t0: i64, t1: i64) -> Vec<(String, f64)> {
     out
 }
 
+/// Counts the time from `t0` to `t1` as unaccounted, on each day it touches.
+fn add_unaccounted(days: &mut BTreeMap<String, DayAgg>, t0: i64, t1: i64) {
+    for (day, h) in per_day(t0, t1) {
+        days.entry(day.clone())
+            .or_insert_with(|| DayAgg {
+                date: day,
+                ..Default::default()
+            })
+            .unaccounted_h += h;
+    }
+}
+
 #[derive(Default)]
 struct Accum {
     wh: f64,
@@ -537,9 +549,6 @@ pub fn analyse(rows: &[Sample]) -> Analysis {
     // constantly, so the max is the top of the noise, not the capacity --
     // take the median.
     let mut day_full: BTreeMap<String, Vec<f64>> = BTreeMap::new();
-    // First and last sample in each day, so time we could not attribute is
-    // visible rather than silently missing.
-    let mut day_span: BTreeMap<String, (i64, i64)> = BTreeMap::new();
 
     for (i, cur) in rows.iter().enumerate() {
         let d = days.entry(day_of(cur.ts)).or_insert_with(|| DayAgg {
@@ -563,9 +572,6 @@ pub fn analyse(rows: &[Sample]) -> Analysis {
         } else {
             d.estimated = true;
         }
-        let span = day_span.entry(d.date.clone()).or_insert((cur.ts, cur.ts));
-        span.0 = span.0.min(cur.ts);
-        span.1 = span.1.max(cur.ts);
         if let Some(c) = cur.cycles {
             d.cycles = Some(d.cycles.map_or(c, |m: i64| m.max(c)));
         }
@@ -595,14 +601,7 @@ pub fn analyse(rows: &[Sample]) -> Analysis {
         // status was Discharging, like hours on battery. Neither is knowable,
         // so a wide gap between seeded rows is attributed to nothing at all.
         if seeded && dt > INFERRED_GAP_S {
-            for (day, h) in per_day(prev.ts, cur.ts) {
-                days.entry(day.clone())
-                    .or_insert_with(|| DayAgg {
-                        date: day,
-                        ..Default::default()
-                    })
-                    .unaccounted_h += h;
-            }
+            add_unaccounted(&mut days, prev.ts, cur.ts);
             continue;
         }
         let powered_off =
@@ -613,14 +612,7 @@ pub fn analyse(rows: &[Sample]) -> Analysis {
         // and the hole says nothing about what the machine was doing. Reading
         // it as a suspend is how a 16-minute rebuild became "27 W standby".
         if cur.kind == "start" && !powered_off {
-            for (day, h) in per_day(prev.ts, cur.ts) {
-                days.entry(day.clone())
-                    .or_insert_with(|| DayAgg {
-                        date: day,
-                        ..Default::default()
-                    })
-                    .unaccounted_h += h;
-            }
+            add_unaccounted(&mut days, prev.ts, cur.ts);
             continue;
         }
         let measured = cur.slept_s.is_some();
@@ -663,7 +655,9 @@ pub fn analyse(rows: &[Sample]) -> Analysis {
             };
             // The suspend ends at `cur`; place it there and work backwards, so
             // a sleep across midnight lands on both days in proportion.
-            for (day, h) in per_day(cur.ts - (sleep_h * 3600.0) as i64, cur.ts) {
+            let asleep_from = cur.ts - (sleep_h * 3600.0) as i64;
+            add_unaccounted(&mut days, prev.ts, asleep_from);
+            for (day, h) in per_day(asleep_from, cur.ts) {
                 let e = days.entry(day.clone()).or_insert_with(|| DayAgg {
                     date: day,
                     ..Default::default()
@@ -766,10 +760,6 @@ pub fn analyse(rows: &[Sample]) -> Analysis {
             v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
             d.full_wh = Some(round2(v[v.len() / 2]));
         }
-        if let Some((first, last)) = day_span.get(&d.date) {
-            let observed = (last - first) as f64 / 3600.0;
-            d.unaccounted_h = round2((observed - d.awake_h - d.asleep_h - d.off_h).max(0.0));
-        }
         if let Some((bl, bh, cl, ch)) = day_ctx.get(&d.date) {
             if *bh > 0.0 {
                 d.backlight = Some(round2(bl / bh));
@@ -782,6 +772,7 @@ pub fn analyse(rows: &[Sample]) -> Analysis {
         d.battery_h = round2(d.battery_h);
         d.asleep_h = round2(d.asleep_h);
         d.off_h = round2(d.off_h);
+        d.unaccounted_h = round2(d.unaccounted_h);
         d.drained_wh = round2(d.drained_wh);
         d.charged_wh = round2(d.charged_wh);
         d.standby_wh = round2(d.standby_wh);
@@ -958,10 +949,9 @@ pub fn stretch_from_rows(rows: &[Sample], start: i64, end: i64) -> Stretch {
             } else {
                 slept.max(0) as f64 / 3600.0
             };
-            let (lo, hi) = (
-                (cur.ts - (sleep_h * 3600.0) as i64).max(start),
-                cur.ts.min(end),
-            );
+            let asleep_from = cur.ts - (sleep_h * 3600.0) as i64;
+            s.unaccounted_h += (asleep_from.min(hi) - lo).max(0) as f64 / 3600.0;
+            let lo = asleep_from.max(start);
             if hi > lo {
                 let h = (hi - lo) as f64 / 3600.0;
                 if powered_off {
