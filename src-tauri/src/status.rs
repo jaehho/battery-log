@@ -4,6 +4,8 @@ use battery_log_core::analysis::{self, DayAgg};
 use battery_log_core::store::Store;
 use battery_log_core::sysfs::now_unix;
 
+const WEEK_DAYS: u64 = 7;
+
 fn hm(hours: f64) -> String {
     let total = (hours * 60.0).round() as i64;
     format!("{}h{:02}m", total / 60, total % 60)
@@ -11,7 +13,9 @@ fn hm(hours: f64) -> String {
 
 pub fn print() -> Result<(), Box<dyn std::error::Error>> {
     let store = Store::open()?;
-    let d = analysis::dashboard(&store, 8, 1)?;
+    // The range rolls back from now, so it takes one day more to hold all of
+    // the week's first date.
+    let d = analysis::dashboard(&store, WEEK_DAYS as i64 + 1, 1)?;
     if let Some(b) = &d.battery {
         let mut line = format!(
             "{}  {}%, {}",
@@ -50,9 +54,8 @@ pub fn print() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
-    let today = analysis::day_start(&analysis::local_day(now_unix()));
-    let is_today = |d: &DayAgg| analysis::day_start(&d.date) == today;
-    if let Some(t) = d.days.iter().find(|x| is_today(x)) {
+    let today = analysis::local_day(now_unix());
+    if let Some(t) = d.days.iter().find(|x| x.date == today) {
         let avg = t
             .avg_w
             .map(|w| format!(", avg {w:.1} W"))
@@ -71,12 +74,15 @@ pub fn print() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    let week: Vec<&DayAgg> = d.days.iter().filter(|x| x.battery_h > 0.05).collect();
+    let week: Vec<&DayAgg> = analysis::last_dates(&d.days, &today, WEEK_DAYS)
+        .into_iter()
+        .filter(|x| x.battery_h > 0.05)
+        .collect();
     let wh: f64 = week.iter().map(|x| x.drained_wh).sum();
     let hours: f64 = week.iter().map(|x| x.battery_h).sum();
     if hours > 0.0 {
         println!(
-            "7 days   avg {:.1} W over {} on battery ({}/day), {wh:.0} Wh total",
+            "{WEEK_DAYS} days   avg {:.1} W over {} on battery ({}/day), {wh:.0} Wh total",
             wh / hours,
             hm(hours),
             hm(hours / week.len().max(1) as f64)

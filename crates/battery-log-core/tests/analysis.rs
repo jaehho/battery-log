@@ -3,8 +3,8 @@
 //! fixtures pin the rules that were got wrong at least once.
 
 use battery_log_core::analysis::{
-    analyse, dashboard, day_start, hw_sleep, local_day, stretch_from_rows, window_summary, HwSleep,
-    Sleep,
+    analyse, dashboard, day_start, hw_sleep, last_dates, local_day, stretch_from_rows,
+    window_summary, HwSleep, Sleep,
 };
 use battery_log_core::model::Sample;
 use battery_log_core::store::Store;
@@ -753,4 +753,42 @@ fn the_dashboard_says_how_old_the_last_sample_is() {
 
     let empty = Store::open_at(std::path::Path::new(":memory:")).unwrap();
     assert_eq!(dashboard(&empty, 8, 1).unwrap().last_sample, None);
+}
+
+/// `battery-log status` says "7 days" over a rolling range that touches more
+/// dates than that, so it added up eight (#19). With the sampler stopped two
+/// days ago, those two dates are not in the list but still use up two of the
+/// seven.
+#[test]
+fn the_last_seven_days_are_seven_dates() {
+    // Half an hour at 12 W from noon on each date: 6 Wh.
+    let on_dates = |dates: &[i64]| {
+        let rows: Vec<Sample> = dates
+            .iter()
+            .flat_map(|date| {
+                let noon = day_start(&format!("2026-03-{date:02}")) + 12 * 3600;
+                (0..=30).map(move |minute| {
+                    let mut s = sample(
+                        noon + minute * 60,
+                        "Discharging",
+                        60.0 - 0.2 * minute as f64,
+                    );
+                    if minute == 0 {
+                        s.kind = "start".into();
+                    }
+                    s
+                })
+            })
+            .collect();
+        analyse(&rows).0
+    };
+    let week_wh = |dates: &[i64]| -> f64 {
+        last_dates(&on_dates(dates), ORDINARY_DAY, 7)
+            .iter()
+            .map(|d| d.drained_wh)
+            .sum()
+    };
+    let near = |wh: f64, wanted: f64| assert!((wh - wanted).abs() < 0.05, "{wh} Wh");
+    near(week_wh(&[4, 5, 6, 7, 8, 9, 10, 11]), 7.0 * 6.0);
+    near(week_wh(&[4, 5, 6, 7, 8, 9]), 5.0 * 6.0);
 }
