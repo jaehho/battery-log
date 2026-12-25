@@ -731,6 +731,13 @@ function renderUsage(d) {
   });
 }
 
+// The charts end where the log does, which on their own they do not say.
+function silenceNote(last) {
+  if (!last?.stale) return "";
+  return `<span class="stale">nothing recorded for ${fmtH(last.age_s / 3600)}`
+    + (last.presleep ? ", since the machine went to sleep" : "") + `</span>`;
+}
+
 // ── shell ───────────────────────────────────────────────────────────────────
 
 async function render() {
@@ -748,6 +755,7 @@ async function render() {
     + `</span>`
     + (unacc > 0.5 ? `<span>${fmtH(unacc)} unaccounted for</span>` : "")
     + `<span class="grow"></span>`
+    + silenceNote(d.last_sample)
     + `<span>${(d.log.bytes / 1e6).toFixed(1)} MB</span>`
     + `<span>updated ${new Date(d.generated * 1000).toLocaleTimeString()}</span>`;
 }
@@ -821,7 +829,8 @@ async function boot() {
   if (["day", "history", "sleep", "usage"].includes(wanted)) state.tab = wanted;
   showTab(state.tab);
   await reload();
-  renderLive(state.data?.battery);
+  // The header is the present, which an old last sample is not.
+  renderLive(state.data?.last_sample?.stale ? await call("live") : state.data?.battery);
   setInterval(async () => renderLive(await call("live")), 5000);
   setInterval(reload, 60000);
 }

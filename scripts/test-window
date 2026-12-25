@@ -62,3 +62,27 @@ test("a brushed stretch shows CPU use as the percentage it is", async () => {
              renderStretch()`);
   assert.match(nodes.stretchFacts.innerHTML, /cpu busy<\/span><span class="v">12%</);
 });
+
+test("an old last sample is named with its age, and is not the header's reading", async () => {
+  const reading = (capacity) => ({ capacity, status: "Discharging" });
+  const opened = async (last) => {
+    const { nodes } = await openWindow({
+      dashboard: { ...DASHBOARD, battery: reading(81), last_sample: last },
+      live: reading(23),
+    });
+    return { footer: nodes.footer.innerHTML, header: nodes.live.innerHTML };
+  };
+  const sample = { ts: 0, age_s: 40, stale: false, presleep: false };
+  const day = 86400;
+
+  const fresh = await opened(sample);
+  assert.doesNotMatch(fresh.footer, /nothing recorded/);
+  assert.match(fresh.header, /81%/);
+
+  const old = await opened({ ...sample, age_s: day, stale: true });
+  assert.match(old.footer, /nothing recorded for 24h00m</);
+  assert.match(old.header, /23%/);
+
+  const resuming = await opened({ ...sample, age_s: day / 3, stale: true, presleep: true });
+  assert.match(resuming.footer, /nothing recorded for 8h00m, since the machine went to sleep</);
+});

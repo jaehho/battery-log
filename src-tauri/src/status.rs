@@ -38,6 +38,17 @@ pub fn print() -> Result<(), Box<dyn std::error::Error>> {
             );
         }
     }
+    if let Some(last) = d.last_sample.filter(|s| s.stale) {
+        let since = if last.presleep {
+            ", since the machine went to sleep"
+        } else {
+            "; everything here is from before that"
+        };
+        println!(
+            "sampler  nothing recorded for {}{since}",
+            hm(last.age_s as f64 / 3600.0)
+        );
+    }
 
     let today = analysis::day_start(&analysis::local_day(now_unix()));
     let is_today = |d: &DayAgg| analysis::day_start(&d.date) == today;

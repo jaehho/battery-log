@@ -11,7 +11,8 @@ use std::collections::BTreeMap;
 use chrono::{Local, NaiveDate, NaiveDateTime, Offset, TimeDelta, TimeZone, Timelike};
 use serde::Serialize;
 
-use crate::model::{ProcDelta, Sample};
+use crate::daemon::ON_AC_S;
+use crate::model::{Kind, ProcDelta, Sample};
 use crate::store::Store;
 
 /// Where the daemon measured the suspend directly, anything over a minute is a
@@ -22,6 +23,9 @@ const MEASURED_SLEEP_S: i64 = 60;
 /// sample as a suspend. Guessing on those is what produced 20 W "standby".
 const INFERRED_GAP_S: i64 = 600;
 const MINUTES_PER_DAY: f64 = 1440.0;
+/// A last sample older than this is no longer the present: the sampler has
+/// missed several in a row, even at its slowest.
+const STALE_AFTER_S: i64 = 5 * ON_AC_S as i64;
 
 #[derive(Debug, Default, Clone, Serialize)]
 pub struct DayAgg {
@@ -125,11 +129,38 @@ pub struct LogInfo {
     pub seeded: i64,
 }
 
+/// The newest row of the log, however old it is.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LastSample {
+    pub ts: i64,
+    pub age_s: i64,
+    /// Too old for its readings to be shown as the current ones.
+    pub stale: bool,
+    /// Taken as the machine went to sleep. The next one is written at resume,
+    /// so for a moment after a long suspend this row is old and nothing is
+    /// wrong.
+    pub presleep: bool,
+}
+
+impl LastSample {
+    fn at(row: &Sample, now: i64) -> LastSample {
+        let age_s = now - row.ts;
+        LastSample {
+            ts: row.ts,
+            age_s,
+            stale: age_s > STALE_AFTER_S,
+            presleep: row.kind == Kind::PreSleep.as_str(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Dashboard {
     pub generated: i64,
     pub range_days: i64,
+    /// The last sample in the range; `last_sample` says how old it is.
     pub battery: Option<BatteryNow>,
+    pub last_sample: Option<LastSample>,
     pub days: Vec<DayAgg>,
     pub curve: BTreeMap<String, Curve>,
     pub sleeps: Vec<Sleep>,
@@ -1041,6 +1072,10 @@ pub fn dashboard(store: &Store, days: i64, curve_days: i64) -> rusqlite::Result<
         generated: now,
         range_days: days,
         battery: rows.last().map(battery_from),
+        // Not `rows.last()`: the log can have ended before the range starts.
+        last_sample: store
+            .row_before(i64::MAX)?
+            .map(|row| LastSample::at(&row, now)),
         days: aggs,
         curve,
         hw_sleep: hw_sleep(&sleeps),

@@ -3,10 +3,12 @@
 //! fixtures pin the rules that were got wrong at least once.
 
 use battery_log_core::analysis::{
-    analyse, day_start, hw_sleep, local_day, stretch_from_rows, window_summary, HwSleep, Sleep,
+    analyse, dashboard, day_start, hw_sleep, local_day, stretch_from_rows, window_summary, HwSleep,
+    Sleep,
 };
 use battery_log_core::model::Sample;
 use battery_log_core::store::Store;
+use battery_log_core::sysfs::now_unix;
 use chrono::{Local, TimeZone, Timelike};
 
 fn sample(ts: i64, status: &str, energy_wh: f64) -> Sample {
@@ -724,4 +726,31 @@ fn hardware_sleep_leaves_out_estimates_and_weighs_by_hours() {
     let blip = sleep_at(0.02, 0.0, false);
     assert_eq!(hw_sleep(&[blip]), None);
     assert_eq!(hw_sleep(&[shallow]).map(|h| h.share), Some(0.3));
+}
+
+/// With the sampler stopped, the last row's charge and watts read as current
+/// unless the dashboard says how old they are, also when the log ends before
+/// the range it was asked for (#18). A suspend is a normal reason for an old
+/// row, and says so.
+#[test]
+fn the_dashboard_says_how_old_the_last_sample_is() {
+    let last_sample = |age_s: i64, kind: &str| {
+        let store = Store::open_at(std::path::Path::new(":memory:")).unwrap();
+        let mut row = sample(now_unix() - age_s, "Discharging", 40.0);
+        row.kind = kind.into();
+        store.insert(&row, &[]).unwrap();
+        let last = dashboard(&store, 8, 1).unwrap().last_sample.unwrap();
+        assert_eq!(last.ts, row.ts);
+        // The clock may tick between the insert and the reading.
+        assert!((age_s..age_s + 5).contains(&last.age_s), "{last:?}");
+        (last.stale, last.presleep)
+    };
+    let day = 86_400;
+    assert_eq!(last_sample(60, "tick"), (false, false));
+    assert_eq!(last_sample(day, "tick"), (true, false));
+    assert_eq!(last_sample(10 * day, "tick"), (true, false));
+    assert_eq!(last_sample(8 * 3600, "presleep"), (true, true));
+
+    let empty = Store::open_at(std::path::Path::new(":memory:")).unwrap();
+    assert_eq!(dashboard(&empty, 8, 1).unwrap().last_sample, None);
 }

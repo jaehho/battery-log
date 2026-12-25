@@ -13,6 +13,10 @@ use crate::procs::ProcWatcher;
 use crate::store::{Store, RETENTION_DAYS};
 use crate::sysfs::Reader;
 
+/// Seconds between samples on wall power, the longest the sampler waits by
+/// default.
+pub const ON_AC_S: u64 = 60;
+
 pub struct Config {
     /// Seconds between samples while discharging.
     pub on_battery_s: u64,
@@ -31,7 +35,7 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             on_battery_s: 20,
-            on_ac_s: 60,
+            on_ac_s: ON_AC_S,
             top_procs: 5,
             procs_every_s: 60,
             notify: true,
