@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{Days, Local, NaiveDate, NaiveDateTime, Offset, TimeDelta, TimeZone, Timelike};
+use chrono::{Local, NaiveDate, NaiveDateTime, Offset, TimeDelta, TimeZone, Timelike};
 use serde::Serialize;
 
 use crate::daemon::ON_AC_S;
@@ -301,18 +301,6 @@ fn start_of_last_dates(now: i64, count: i64) -> i64 {
     parse_day(&day_of(now)).map_or(now, |today| {
         day_start(&(today - TimeDelta::days(count - 1)).to_string())
     })
-}
-
-/// Those of `days` that fall on the last `count` calendar dates, `today` being
-/// one of them. By date, because `days` stops where the log does.
-pub fn last_dates<'a>(days: &'a [DayAgg], today: &str, count: u64) -> Vec<&'a DayAgg> {
-    let Some(today) = parse_day(today) else {
-        return Vec::new();
-    };
-    let before_first = today - Days::new(count);
-    days.iter()
-        .filter(|d| parse_day(&d.date).is_some_and(|date| date > before_first && date <= today))
-        .collect()
 }
 
 /// The first instant of a local day and of the day after it.

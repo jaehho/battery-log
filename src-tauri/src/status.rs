@@ -6,7 +6,7 @@ use battery_log_core::analysis::{self, DayAgg};
 use battery_log_core::store::Store;
 use battery_log_core::sysfs::now_unix;
 
-const WEEK_DAYS: u64 = 7;
+const WEEK_DAYS: i64 = 7;
 
 fn hm(hours: f64) -> String {
     let total = (hours * 60.0).round() as i64;
@@ -22,9 +22,7 @@ fn write_summary(
     store: &Store,
     now: i64,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    // The range rolls back from now, so it takes one day more to hold all of
-    // the week's first date.
-    let d = analysis::dashboard_at(store, now, WEEK_DAYS as i64 + 1, 1)?;
+    let d = analysis::dashboard_at(store, now, WEEK_DAYS, 1)?;
     if let Some(b) = &d.battery {
         let mut line = format!(
             "{}  {}%, {}",
@@ -87,10 +85,7 @@ fn write_summary(
         }
     }
 
-    let week: Vec<&DayAgg> = analysis::last_dates(&d.days, &today, WEEK_DAYS)
-        .into_iter()
-        .filter(|x| x.battery_h > 0.05)
-        .collect();
+    let week: Vec<&DayAgg> = d.days.iter().filter(|x| x.battery_h > 0.05).collect();
     let wh: f64 = week.iter().map(|x| x.drained_wh).sum();
     let hours: f64 = week.iter().map(|x| x.battery_h).sum();
     if hours > 0.0 {
@@ -198,5 +193,34 @@ mod tests {
         assert!(after("presleep").contains("(the last sample was taken as"));
         assert!(!after("tick").contains("went to sleep"));
         assert!(!summary(&[reading(NOW - 60, "tick")], NOW).contains("nothing recorded"));
+    }
+
+    /// Every line below "7 days" is about the same seven dates: the shallow,
+    /// costly suspend on the eighth date back is in none of them (#19).
+    #[test]
+    fn the_suspend_lines_cover_the_seven_days() {
+        let mut rows = Vec::new();
+        for (date, lost_uwh, hw_sleep_us) in [
+            ("2026-03-04", 2_000_000, 0),
+            ("2026-03-08", 200_000, 7_200_000_000),
+        ] {
+            let start = analysis::day_start(date) + 12 * 3600;
+            let mut before = reading(start, "presleep");
+            before.energy_uwh = Some(40_000_000);
+            let mut after = reading(start + 2 * 3600, "resume");
+            after.energy_uwh = Some(40_000_000 - lost_uwh);
+            after.slept_s = Some(2 * 3600);
+            after.last_hw_sleep_us = Some(hw_sleep_us);
+            rows.extend([before, after]);
+        }
+        // The sampler was down between the two.
+        rows[2].kind = "start".into();
+
+        let text = summary(&rows, analysis::day_start("2026-03-11") + 15 * 3600);
+        assert!(
+            text.contains("standby  0.10 W asleep (2h00m over 1 of 1 sleeps)"),
+            "{text}"
+        );
+        assert!(text.contains("hw sleep 100% of 2h00m asleep"), "{text}");
     }
 }
