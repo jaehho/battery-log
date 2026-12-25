@@ -20,6 +20,9 @@ const state = {
 
 // ── plumbing ────────────────────────────────────────────────────────────────
 
+// How many days the Day tab can step back through.
+const CURVE_DAYS = 14;
+
 const $ = (id) => document.getElementById(id);
 const NS = "http://www.w3.org/2000/svg";
 const css = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
@@ -459,9 +462,19 @@ async function renderDay(d) {
   // A selection belongs to the day it was brushed on.
   if (state.stretch && state.stretch.day !== state.day) state.stretch = null;
   const at = days.indexOf(state.day);
-  $("dayLabel").textContent = longDate(state.day);
   $("dayPrev").disabled = at <= 0;
   $("dayNext").disabled = at >= days.length - 1;
+  for (const card of document.querySelectorAll('[data-panel="day"] .card:not(#stretchCard)')) {
+    card.hidden = !state.day;
+  }
+  if (!state.day) {
+    $("dayLabel").textContent = d.last_sample
+      ? `No samples in the last ${Math.min(CURVE_DAYS, d.range_days)} days` : "No samples yet";
+    $("dayNote").textContent = "";
+    await renderStretch();
+    return;
+  }
+  $("dayLabel").textContent = longDate(state.day);
 
   const c = d.curve[state.day];
   const rec = d.days.find((x) => x.date === state.day) || {};
@@ -761,7 +774,7 @@ async function render() {
 }
 
 async function reload() {
-  state.data = await call("dashboard", { days: state.days, curveDays: 14 });
+  state.data = await call("dashboard", { days: state.days, curveDays: CURVE_DAYS });
   await render();
 }
 
@@ -830,7 +843,8 @@ async function boot() {
   showTab(state.tab);
   await reload();
   // The header is the present, which an old last sample is not.
-  renderLive(state.data?.last_sample?.stale ? await call("live") : state.data?.battery);
+  const last = state.data?.last_sample;
+  renderLive(last && !last.stale ? state.data.battery : await call("live"));
   setInterval(async () => renderLive(await call("live")), 5000);
   setInterval(reload, 60000);
 }

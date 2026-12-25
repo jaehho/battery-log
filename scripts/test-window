@@ -16,14 +16,21 @@ const DASHBOARD = {
   top_procs: [], log: { samples: 1, since: "2026-03-11", bytes: 0, seeded: 0 },
 };
 
-/// The window after its first load, with `replies` as what each command returns.
-async function openWindow(replies) {
+/// The window after its first load on `hash`'s tab, with `replies` as what each
+/// command returns.
+async function openWindow(replies, hash = "#sleep") {
   const nodes = {};
   const node = () => ({
     dataset: {}, style: { setProperty() {} }, addEventListener() {}, setAttribute() {},
   });
   let booted;
   const ready = new Promise((resolve) => { booted = resolve; });
+  const invoke = async (command, args) => {
+    if (command === "day_procs" && args.date === undefined) {
+      throw new Error("invalid args `date` for command `day_procs`");  // as Tauri does
+    }
+    return replies[command] ?? null;
+  };
   const page = {
     console,
     document: {
@@ -33,12 +40,12 @@ async function openWindow(replies) {
     },
     getComputedStyle: () => ({ getPropertyValue: () => "" }),
     ResizeObserver: class { observe() {} },
-    location: { hash: "#sleep" },
+    location: { hash },
     history: { replaceState() {} },
     addEventListener() {},
     setInterval: booted,  // boot() starts its polling last
     __TAURI__: {
-      core: { invoke: async (command) => replies[command] ?? null },
+      core: { invoke },
       window: { getCurrentWindow: () => ({}) },
     },
   };
@@ -85,4 +92,22 @@ test("an old last sample is named with its age, and is not the header's reading"
 
   const resuming = await opened({ ...sample, age_s: day / 3, stale: true, presleep: true });
   assert.match(resuming.footer, /nothing recorded for 8h00m, since the machine went to sleep</);
+});
+
+test("the Day tab opens on a log that ended before its days, and on an empty one", async () => {
+  const opened = async (last) => {
+    const { nodes } = await openWindow({
+      dashboard: { ...DASHBOARD, last_sample: last },
+      live: { capacity: 23, status: "Discharging" },
+    }, "");
+    assert.match(nodes.live.innerHTML, /23%/);
+    return { day: nodes.dayLabel.textContent, footer: nodes.footer.innerHTML };
+  };
+  const ended = await opened({ ts: 0, age_s: 15 * 86400, stale: true, presleep: false });
+  assert.equal(ended.day, "No samples in the last 14 days");
+  assert.match(ended.footer, /nothing recorded for 360h00m/);
+
+  const empty = await opened(null);
+  assert.equal(empty.day, "No samples yet");
+  assert.match(empty.footer, /updated/);
 });
