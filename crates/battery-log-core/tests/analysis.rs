@@ -812,3 +812,48 @@ fn a_range_of_days_is_that_many_dates() {
     assert_eq!(d.days[0].asleep_h, 7.0);
     assert_eq!(d.sleeps.len(), 1);
 }
+
+/// Rows `minute`s after the ordinary day's midnight, one a minute from
+/// `first` to `last`, the first of them of `kind`.
+fn rows_between(first: i64, last: i64, kind: &str) -> Vec<Sample> {
+    let midnight = day_start(ORDINARY_DAY);
+    let mut rows: Vec<Sample> = (first..=last)
+        .map(|minute| sample(midnight + minute * 60, "Discharging", 50.0))
+        .collect();
+    rows[0].kind = kind.into();
+    rows
+}
+
+fn unaccounted_h(rows: &[Sample], date: &str) -> f64 {
+    let days = analyse(rows).0;
+    days.iter().find(|d| d.date == date).unwrap().unaccounted_h
+}
+
+/// The hours asleep before the day's first row used to be taken off the
+/// outage, so a day that began asleep looked complete.
+#[test]
+fn an_outage_shows_on_a_day_that_began_asleep() {
+    let mut rows = rows_between(-60, -60, "presleep");
+    rows.extend(rows_between(420, 720, "resume"));
+    rows[1].slept_s = Some(8 * 3600);
+    rows.extend(rows_between(900, 1380, "start"));
+    assert_eq!(unaccounted_h(&rows, ORDINARY_DAY), 3.0);
+}
+
+#[test]
+fn an_outage_across_midnight_shows_on_both_days() {
+    let mut rows = rows_between(1200, 1320, "tick");
+    rows.extend(rows_between(1560, 1600, "start"));
+    assert_eq!(unaccounted_h(&rows, ORDINARY_DAY), 2.0);
+    assert_eq!(unaccounted_h(&rows, "2026-03-12"), 2.0);
+}
+
+/// A resume row that came two hours late says how long the machine slept, not
+/// what it did after that.
+#[test]
+fn the_hours_around_a_measured_suspend_show_as_unaccounted() {
+    let mut rows = rows_between(600, 600, "presleep");
+    rows.extend(rows_between(780, 800, "resume"));
+    rows[1].slept_s = Some(3600);
+    assert_eq!(unaccounted_h(&rows, ORDINARY_DAY), 2.0);
+}
