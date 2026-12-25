@@ -129,7 +129,7 @@ pub struct LogInfo {
     pub seeded: i64,
 }
 
-/// The newest row of the log, however old it is.
+/// The newest row of the log that is not in the future, however old it is.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct LastSample {
     pub ts: i64,
@@ -158,7 +158,7 @@ impl LastSample {
 pub struct Dashboard {
     pub generated: i64,
     pub range_days: i64,
-    /// The last sample in the range; `last_sample` says how old it is.
+    /// What `last_sample` read, which can be older than the range.
     pub battery: Option<BatteryNow>,
     pub last_sample: Option<LastSample>,
     pub days: Vec<DayAgg>,
@@ -1071,7 +1071,11 @@ pub fn dashboard_at(
     curve_days: i64,
 ) -> rusqlite::Result<Dashboard> {
     let since = now - days * 86_400;
-    let rows = store.rows(since, i64::MAX)?;
+    // A clock that ran ahead leaves rows in the future. They are not the
+    // present, and would hide that nothing has been written since.
+    let until = now + 1;
+    let rows = store.rows(since, until)?;
+    let last = store.row_before(until)?;
     let (aggs, sleeps, by_hour, by_profile, by_display, by_backlight, by_cpu) = analyse(&rows);
 
     let curve_since = now - curve_days.min(days) * 86_400;
@@ -1092,11 +1096,8 @@ pub fn dashboard_at(
     Ok(Dashboard {
         generated: now,
         range_days: days,
-        battery: rows.last().map(battery_from),
-        // Not `rows.last()`: the log can have ended before the range starts.
-        last_sample: store
-            .row_before(i64::MAX)?
-            .map(|row| LastSample::at(&row, now)),
+        battery: last.as_ref().map(battery_from),
+        last_sample: last.as_ref().map(|row| LastSample::at(row, now)),
         days: aggs,
         curve,
         hw_sleep: hw_sleep(&sleeps),
@@ -1106,7 +1107,7 @@ pub fn dashboard_at(
         by_display,
         by_backlight,
         by_cpu,
-        top_procs: store.top_procs_on_battery(since, i64::MAX, 12)?,
+        top_procs: store.top_procs_on_battery(since, until, 12)?,
         log: LogInfo {
             samples,
             since: first.map(day_of),
