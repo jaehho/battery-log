@@ -1,0 +1,64 @@
+#!/usr/bin/env node
+// What the window shows for given numbers: ui/app.js itself, booted against a
+// stand-in page and made-up replies to its Tauri calls. A number in the wrong
+// unit is a wrong claim that nothing else fails on (#16).
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const test = require("node:test");
+const vm = require("node:vm");
+
+const APP = path.join(__dirname, "../ui/app.js");
+
+const DASHBOARD = {
+  generated: 1773230400, range_days: 30, battery: null, days: [], curve: {}, sleeps: [],
+  hw_sleep: null, by_hour: [], by_profile: [], by_display: [], by_backlight: [], by_cpu: [],
+  top_procs: [], log: { samples: 1, since: "2026-03-11", bytes: 0, seeded: 0 },
+};
+
+/// The window after its first load, with `replies` as what each command returns.
+async function openWindow(replies) {
+  const nodes = {};
+  const node = () => ({
+    dataset: {}, style: { setProperty() {} }, addEventListener() {}, setAttribute() {},
+  });
+  let booted;
+  const ready = new Promise((resolve) => { booted = resolve; });
+  const page = {
+    console,
+    document: {
+      documentElement: node(),
+      getElementById: (id) => (nodes[id] ??= node()),
+      querySelectorAll: () => [],
+    },
+    getComputedStyle: () => ({ getPropertyValue: () => "" }),
+    ResizeObserver: class { observe() {} },
+    location: { hash: "#sleep" },
+    history: { replaceState() {} },
+    addEventListener() {},
+    setInterval: booted,  // boot() starts its polling last
+    __TAURI__: {
+      core: { invoke: async (command) => replies[command] ?? null },
+      window: { getCurrentWindow: () => ({}) },
+    },
+  };
+  page.window = page;
+  vm.createContext(page);
+  vm.runInContext(fs.readFileSync(APP, "utf8"), page);
+  await ready;
+  return { nodes, run: (code) => vm.runInContext(code, page) };
+}
+
+test("a brushed stretch shows CPU use as the percentage it is", async () => {
+  const { nodes, run } = await openWindow({
+    dashboard: DASHBOARD,
+    stretch: {
+      start: 0, end: 3600, battery_h: 1, drained_wh: 12, avg_w: 12, ac_h: 0, asleep_h: 0,
+      off_h: 0, unaccounted_h: 0, backlight: 80, cpu_busy: 12.3, profiles: [], top_procs: [],
+    },
+  });
+  await run(`state.day = "2026-03-11";
+             state.stretch = { day: state.day, from: 0, to: 60 };
+             renderStretch()`);
+  assert.match(nodes.stretchFacts.innerHTML, /cpu busy<\/span><span class="v">12%</);
+});

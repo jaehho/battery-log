@@ -549,7 +549,7 @@ async function renderStretch() {
 
   const facts = [
     ["backlight", s.backlight != null ? `${Math.round(s.backlight)}%` : NONE],
-    ["cpu busy", s.cpu_busy != null ? pct(s.cpu_busy) : NONE],
+    ["cpu busy", s.cpu_busy != null ? `${Math.round(s.cpu_busy)}%` : NONE],
     ["power profile", s.profiles.length
       ? s.profiles.map((p) => `${p.label} · ${fmtH(p.hours)}`).join("<br>") : NONE],
   ];
