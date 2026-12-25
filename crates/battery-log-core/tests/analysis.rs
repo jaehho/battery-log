@@ -848,12 +848,19 @@ fn an_outage_across_midnight_shows_on_both_days() {
     assert_eq!(unaccounted_h(&rows, "2026-03-12"), 2.0);
 }
 
-/// A resume row that came two hours late says how long the machine slept, not
-/// what it did after that.
+/// A resume row three hours after the presleep one, with one hour slept: the
+/// other two are unaccounted, in the day and in a stretch brushed over it.
 #[test]
 fn the_hours_around_a_measured_suspend_show_as_unaccounted() {
     let mut rows = rows_between(600, 600, "presleep");
     rows.extend(rows_between(780, 800, "resume"));
     rows[1].slept_s = Some(3600);
     assert_eq!(unaccounted_h(&rows, ORDINARY_DAY), 2.0);
+    let (from, to) = (rows[0].ts, rows[1].ts);
+    let whole = stretch_from_rows(&rows, from, to);
+    assert_eq!((whole.unaccounted_h, whole.asleep_h), (2.0, 1.0));
+    let before_the_sleep = stretch_from_rows(&rows, from, to - 2 * 3600);
+    assert_eq!(before_the_sleep.unaccounted_h, 1.0);
+    let end_of_the_sleep = stretch_from_rows(&rows, to - 1800, to);
+    assert_eq!(end_of_the_sleep.unaccounted_h, 0.0);
 }

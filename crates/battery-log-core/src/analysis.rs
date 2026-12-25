@@ -949,10 +949,9 @@ pub fn stretch_from_rows(rows: &[Sample], start: i64, end: i64) -> Stretch {
             } else {
                 slept.max(0) as f64 / 3600.0
             };
-            let (lo, hi) = (
-                (cur.ts - (sleep_h * 3600.0) as i64).max(start),
-                cur.ts.min(end),
-            );
+            let asleep_from = cur.ts - (sleep_h * 3600.0) as i64;
+            s.unaccounted_h += (asleep_from.min(hi) - lo).max(0) as f64 / 3600.0;
+            let lo = asleep_from.max(start);
             if hi > lo {
                 let h = (hi - lo) as f64 / 3600.0;
                 if powered_off {
