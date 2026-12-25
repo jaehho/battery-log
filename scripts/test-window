@@ -87,11 +87,12 @@ test("an old last sample is named with its age, and is not the header's reading"
   assert.match(fresh.header, /81%/);
 
   const old = await opened({ ...sample, age_s: day, stale: true });
-  assert.match(old.footer, /nothing recorded for 24h00m</);
+  assert.match(old.footer, /nothing recorded for 24h00m; everything but the header is from before that</);
   assert.match(old.header, /23%/);
 
-  const resuming = await opened({ ...sample, age_s: day / 3, stale: true, presleep: true });
-  assert.match(resuming.footer, /nothing recorded for 8h00m, since the machine went to sleep</);
+  // The next sample is due on waking, so a suspend is no reason for the silence.
+  const slept = await opened({ ...sample, age_s: day / 3, stale: true, presleep: true });
+  assert.match(slept.footer, /8h00m; everything but the header is from before that \(the last sample was taken/);
 });
 
 test("the Day tab opens on a log that ended before its days, and on an empty one", async () => {

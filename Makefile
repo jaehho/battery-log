@@ -18,7 +18,7 @@ daemon:          ## run the sampler in the foreground, fast, for a look at it
 	cargo run --bin battery-logd -- --battery-interval 5 --ac-interval 5
 
 test: test-live test-invoke-keys test-window test-zones  ## unit tests (no GUI, no hardware)
-	cargo test -p battery-log-core
+	cargo test --workspace
 
 test-live:       ## the install wrapper never runs a failed build
 	scripts/test-battery-log-live

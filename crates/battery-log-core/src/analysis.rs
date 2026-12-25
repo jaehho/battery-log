@@ -136,9 +136,9 @@ pub struct LastSample {
     pub age_s: i64,
     /// Too old for its readings to be shown as the current ones.
     pub stale: bool,
-    /// Taken as the machine went to sleep. The next one is written at resume,
-    /// so for a moment after a long suspend this row is old and nothing is
-    /// wrong.
+    /// Taken as the machine went to sleep. The next one is written at once on
+    /// resume, so this explains an old row for a few seconds at most: past
+    /// that the sampler has stopped, whatever the suspend.
     pub presleep: bool,
 }
 
@@ -1060,7 +1060,16 @@ pub fn window_summary(
 
 /// Everything the window shows, in one call.
 pub fn dashboard(store: &Store, days: i64, curve_days: i64) -> rusqlite::Result<Dashboard> {
-    let now = crate::sysfs::now_unix();
+    dashboard_at(store, crate::sysfs::now_unix(), days, curve_days)
+}
+
+/// [`dashboard`] as it reads at `now`.
+pub fn dashboard_at(
+    store: &Store,
+    now: i64,
+    days: i64,
+    curve_days: i64,
+) -> rusqlite::Result<Dashboard> {
     let since = now - days * 86_400;
     let rows = store.rows(since, i64::MAX)?;
     let (aggs, sleeps, by_hour, by_profile, by_display, by_backlight, by_cpu) = analyse(&rows);

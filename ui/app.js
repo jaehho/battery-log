@@ -747,8 +747,10 @@ function renderUsage(d) {
 // The charts end where the log does, which on their own they do not say.
 function silenceNote(last) {
   if (!last?.stale) return "";
-  return `<span class="stale">nothing recorded for ${fmtH(last.age_s / 3600)}`
-    + (last.presleep ? ", since the machine went to sleep" : "") + `</span>`;
+  return `<span class="stale">nothing recorded for ${fmtH(last.age_s / 3600)};`
+    + ` everything but the header is from before that`
+    + (last.presleep ? " (the last sample was taken as the machine went to sleep)" : "")
+    + `</span>`;
 }
 
 // ── shell ───────────────────────────────────────────────────────────────────
