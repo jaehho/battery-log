@@ -811,3 +811,42 @@ fn the_last_seven_days_are_seven_dates() {
     near(week_wh(&[4, 5, 6, 7, 8, 9, 10, 11]), 7.0 * 6.0);
     near(week_wh(&[4, 5, 6, 7, 8, 9]), 5.0 * 6.0);
 }
+
+/// "Last 7 days" is seven dates, not 168 hours over eight of them, in the
+/// window as in `battery-log status` (#19). The suspend the first of them
+/// starts in began the evening before, and its hours after midnight count.
+#[test]
+fn a_range_of_days_is_that_many_dates() {
+    let store = Store::open_at(std::path::Path::new(":memory:")).unwrap();
+    let at = |date: i64, hour: i64| day_start(&format!("2026-03-{date:02}")) + hour * 3600;
+    let mut rows = Vec::new();
+    // Half an hour at 12 W from noon on each of eight dates: 6 Wh.
+    for date in 4..=11 {
+        for minute in 0..=30 {
+            let energy = 60.0 - 0.2 * minute as f64;
+            let mut s = sample(at(date, 12) + minute * 60, "Discharging", energy);
+            if minute == 0 {
+                s.kind = "start".into();
+            }
+            rows.push(s);
+        }
+    }
+    let mut asleep = sample(at(4, 22), "Discharging", 54.0);
+    asleep.kind = "presleep".into();
+    let mut awake = sample(at(5, 7), "Discharging", 53.0);
+    awake.kind = "resume".into();
+    awake.slept_s = Some(awake.ts - asleep.ts);
+    rows.extend([asleep, awake]);
+    for row in &rows {
+        store.insert(row, &[]).unwrap();
+    }
+
+    let d = dashboard_at(&store, at(11, 15), 7, 14).unwrap();
+    let dates: Vec<&str> = d.days.iter().map(|x| &*x.date).collect();
+    assert_eq!((dates.len(), dates[0]), (7, "2026-03-05"));
+    assert_eq!(d.curve.keys().collect::<Vec<_>>(), dates);
+    let used: f64 = d.days.iter().map(|x| x.drained_wh).sum();
+    assert!((used - 42.0).abs() < 0.05, "{used} Wh");
+    assert_eq!(d.days[0].asleep_h, 7.0);
+    assert_eq!(d.sleeps.len(), 1);
+}

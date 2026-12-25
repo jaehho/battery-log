@@ -295,6 +295,14 @@ pub fn day_start(date: &str) -> i64 {
     day_bounds(date).0
 }
 
+/// The first instant of the last `count` calendar dates, the one `now` falls on
+/// being one of them.
+fn start_of_last_dates(now: i64, count: i64) -> i64 {
+    parse_day(&day_of(now)).map_or(now, |today| {
+        day_start(&(today - TimeDelta::days(count - 1)).to_string())
+    })
+}
+
 /// Those of `days` that fall on the last `count` calendar dates, `today` being
 /// one of them. By date, because `days` stops where the log does.
 pub fn last_dates<'a>(days: &'a [DayAgg], today: &str, count: u64) -> Vec<&'a DayAgg> {
@@ -1058,7 +1066,9 @@ pub fn window_summary(
     Ok(st)
 }
 
-/// Everything the window shows, in one call.
+/// Everything the window shows, in one call, over the last `days` calendar
+/// dates, today being one of them. The curves cover the last `curve_days` of
+/// those.
 pub fn dashboard(store: &Store, days: i64, curve_days: i64) -> rusqlite::Result<Dashboard> {
     dashboard_at(store, crate::sysfs::now_unix(), days, curve_days)
 }
@@ -1070,15 +1080,22 @@ pub fn dashboard_at(
     days: i64,
     curve_days: i64,
 ) -> rusqlite::Result<Dashboard> {
-    let since = now - days * 86_400;
+    let since = start_of_last_dates(now, days);
     // A clock that ran ahead leaves rows in the future. They are not the
     // present, and would hide that nothing has been written since.
     let until = now + 1;
-    let rows = store.rows(since, until)?;
+    let mut rows = store.rows(since, until)?;
     let last = store.row_before(until)?;
-    let (aggs, sleeps, by_hour, by_profile, by_display, by_backlight, by_cpu) = analyse(&rows);
+    // The first date usually starts inside a suspend, and the row before it is
+    // where that suspend began.
+    if let Some(before) = store.row_before(since)? {
+        rows.insert(0, before);
+    }
+    let (mut aggs, sleeps, by_hour, by_profile, by_display, by_backlight, by_cpu) = analyse(&rows);
+    let first_date = day_of(since);
+    aggs.retain(|d| d.date >= first_date);
 
-    let curve_since = now - curve_days.min(days) * 86_400;
+    let curve_since = start_of_last_dates(now, curve_days.min(days));
     let recent: Vec<Sample> = rows
         .iter()
         .filter(|r| r.ts >= curve_since)
