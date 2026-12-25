@@ -80,6 +80,52 @@ fn measures_the_obvious_discharge() {
     assert_eq!(profiles[0].label, "balanced");
 }
 
+/// Three samples in the time a slow gauge takes to move once: every other
+/// number says "over X on battery", so the still time has to be in all of them
+/// or 12 W reads as 36 W by hour and by band (#17). A tick upwards is no drain
+/// either, and takes its time with it.
+#[test]
+fn a_band_averages_the_same_time_as_its_day() {
+    let mut rows = Vec::new();
+    for i in 0..=180 {
+        let mut s = sample(
+            local_noon() + i * 20,
+            "Discharging",
+            60.0 - 0.2 * (i / 3) as f64,
+        );
+        s.cpu_busy = Some(if i % 3 == 0 { 10.0 } else { 7.0 });
+        rows.push(s);
+    }
+    rows[100].energy_uwh = rows[100].energy_uwh.map(|e| e + 100_000);
+    let (days, _sleeps, by_hour, by_profile, by_display, by_backlight, by_cpu) = analyse(&rows);
+    let day = &days[0];
+    assert!((day.battery_h - 1.0).abs() < 0.01, "{} h", day.battery_h);
+    assert!((day.avg_w.unwrap() - 12.1).abs() < 0.05, "{:?}", day.avg_w);
+    for bands in [&by_hour, &by_profile, &by_display, &by_backlight, &by_cpu] {
+        let band = bands.iter().find(|b| b.avg_w.is_some()).unwrap();
+        assert_eq!(
+            (band.hours, band.wh, band.avg_w),
+            (day.battery_h, day.drained_wh, day.avg_w),
+            "band {}",
+            band.label
+        );
+    }
+    assert_eq!(day.cpu_busy, Some(8.0));
+}
+
+/// Six minutes in which the gauge never moved are time on battery, but not
+/// time at 0 W.
+#[test]
+fn no_measured_drain_is_not_zero_watts() {
+    let still = |minute: i64| sample(local_noon() + minute * 60, "Discharging", 60.0);
+    let rows: Vec<Sample> = (0..=6).map(still).collect();
+    let (days, _sleeps, _by_hour, by_profile, ..) = analyse(&rows);
+    let stretch = stretch_from_rows(&rows, rows[0].ts, rows[6].ts);
+    assert_eq!((by_profile[0].hours, by_profile[0].avg_w), (0.1, None));
+    assert_eq!((days[0].battery_h, days[0].avg_w), (0.1, None));
+    assert_eq!((stretch.battery_h, stretch.avg_w), (0.1, None));
+}
+
 /// A measured suspend is standby, not time on battery, and its hardware-sleep
 /// residency comes from the counter delta.
 #[test]

@@ -413,11 +413,7 @@ impl Accum {
     fn bucket(&self, label: &str) -> Bucket {
         Bucket {
             label: label.to_string(),
-            avg_w: if self.hours > 0.02 {
-                Some(round2(self.wh / self.hours))
-            } else {
-                None
-            },
+            avg_w: average_w(self.wh, self.hours, 0.02),
             hours: round2(self.hours),
             wh: round2(self.wh),
         }
@@ -426,6 +422,13 @@ impl Accum {
 
 fn round2(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
+}
+
+/// Average draw over the time on battery, for a day, a band or a stretch.
+/// `None` under `min_hours`, and where the gauge showed no drain in all that
+/// time: a running machine draws something, so 0 W is not what it drew.
+fn average_w(wh: f64, hours: f64, min_hours: f64) -> Option<f64> {
+    (wh > 0.0 && hours > min_hours).then(|| round2(wh / hours))
 }
 
 fn buckets_by_hours(m: BTreeMap<String, Accum>) -> Vec<Bucket> {
@@ -660,49 +663,51 @@ pub fn analyse(rows: &[Sample]) -> Analysis {
 
         d.awake_h += hours;
         if prev.status == "Discharging" {
+            // The gauge can stand still or tick up from one sample to the next.
+            // That is no drain, but the time counts, here and in every band, or
+            // a gauge slower than the sampler would read as a high draw.
+            let used = drained.max(0.0);
             d.battery_h += hours;
-            if drained > 0.0 {
-                d.drained_wh += drained;
-                let hour = Local
-                    .timestamp_opt(prev.ts, 0)
-                    .single()
-                    .map(|t| t.hour())
-                    .unwrap_or(0);
-                by_hour.entry(hour).or_default().add(drained, hours);
-                if !prev.profile.is_empty() {
-                    by_profile
-                        .entry(prev.profile.clone())
-                        .or_default()
-                        .add(drained, hours);
-                }
-                if prev.elapsed_s.is_some() {
-                    // Context columns only exist on rows this daemon wrote.
-                    by_display
-                        .entry(display_label(prev.displays_on, prev.external_displays))
-                        .or_default()
-                        .add(drained, hours);
-                    if let Some(b) = prev.backlight {
-                        by_backlight
-                            .entry(backlight_label(b).to_string())
-                            .or_default()
-                            .add(drained, hours);
-                    }
-                    if let Some(c) = cur.cpu_busy {
-                        by_cpu
-                            .entry(cpu_label(c).to_string())
-                            .or_default()
-                            .add(drained, hours);
-                    }
-                }
-                let ctx = day_ctx.entry(date.clone()).or_insert((0.0, 0.0, 0.0, 0.0));
+            d.drained_wh += used;
+            let hour = Local
+                .timestamp_opt(prev.ts, 0)
+                .single()
+                .map(|t| t.hour())
+                .unwrap_or(0);
+            by_hour.entry(hour).or_default().add(used, hours);
+            if !prev.profile.is_empty() {
+                by_profile
+                    .entry(prev.profile.clone())
+                    .or_default()
+                    .add(used, hours);
+            }
+            if prev.elapsed_s.is_some() {
+                // Context columns only exist on rows this daemon wrote.
+                by_display
+                    .entry(display_label(prev.displays_on, prev.external_displays))
+                    .or_default()
+                    .add(used, hours);
                 if let Some(b) = prev.backlight {
-                    ctx.0 += b * hours;
-                    ctx.1 += hours;
+                    by_backlight
+                        .entry(backlight_label(b).to_string())
+                        .or_default()
+                        .add(used, hours);
                 }
                 if let Some(c) = cur.cpu_busy {
-                    ctx.2 += c * hours;
-                    ctx.3 += hours;
+                    by_cpu
+                        .entry(cpu_label(c).to_string())
+                        .or_default()
+                        .add(used, hours);
                 }
+            }
+            let ctx = day_ctx.entry(date.clone()).or_insert((0.0, 0.0, 0.0, 0.0));
+            if let Some(b) = prev.backlight {
+                ctx.0 += b * hours;
+                ctx.1 += hours;
+            }
+            if let Some(c) = cur.cpu_busy {
+                ctx.2 += c * hours;
+                ctx.3 += hours;
             }
         } else if (prev.status == "Charging" || prev.status == "Full") && drained < 0.0 {
             d.charged_wh += -drained;
@@ -711,11 +716,7 @@ pub fn analyse(rows: &[Sample]) -> Analysis {
 
     let mut out: Vec<DayAgg> = days.into_values().collect();
     for d in out.iter_mut() {
-        d.avg_w = if d.battery_h > 0.05 {
-            Some(round2(d.drained_wh / d.battery_h))
-        } else {
-            None
-        };
+        d.avg_w = average_w(d.drained_wh, d.battery_h, 0.05);
         d.standby_w = if d.standby_h > 0.2 {
             Some(round2(d.standby_wh / d.standby_h))
         } else {
@@ -956,11 +957,7 @@ pub fn stretch_from_rows(rows: &[Sample], start: i64, end: i64) -> Stretch {
         }
     }
 
-    s.avg_w = if s.battery_h > 0.02 {
-        Some(round2(s.drained_wh / s.battery_h))
-    } else {
-        None
-    };
+    s.avg_w = average_w(s.drained_wh, s.battery_h, 0.02);
     if bl_h > 0.0 {
         s.backlight = Some(round2(bl_w / bl_h));
     }

@@ -105,6 +105,7 @@ learn, each pinned by a test in `crates/battery-log-core/tests/analysis.rs`:
   recalibration invents watt-hours. Where the ruler moves, the state of charge
   is differenced instead. Over one 16-hour suspend that is the difference
   between "0.00 W" and the real 0.11 W.
+- **A gauge that stands still is not time off battery.** The sampler can be faster than `energy_now` moves. An interval with no drain in it still counts as time on battery, for the day, the brushed stretch and every band alike; leaving it out would read a gauge with one step a minute as three times the draw. Where no drain shows at all, the average is a dash, not 0 W.
 - **A sleep on the charger has no standby number.** Neither does one the pack
   came out of fuller than it went in. Both used to report 0.00 W, which is the
   most flattering possible lie.
